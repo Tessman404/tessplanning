@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tessplanning</title>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0d0a17;color:#ede9fe}
+.wrap{max-width:1000px;margin:0 auto;padding:16px}
+h1{font-size:1.45rem;margin:0 0 12px}h1 span{color:#c4b5fd}
+h2{font-size:1.05rem;margin:22px 0 10px;color:#c4b5fd}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+button{border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:9px 14px;font-weight:600;cursor:pointer;background:rgba(255,255,255,.07);color:#ede9fe}
+.muted{color:#a5a0bd;font-size:.86rem}
+.err{background:#7f1d1d55;border:1px solid #f8717155;color:#fecaca;border-radius:12px;padding:10px 12px;margin-bottom:12px}
+.next{background:linear-gradient(135deg,rgba(168,85,247,.45),rgba(236,72,153,.28));border-radius:16px;padding:14px 16px;font-size:1.05rem}
+.next b{font-size:1.3rem}
+.week{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:12px;margin-bottom:12px}
+.wh{display:flex;justify-content:space-between;margin-bottom:8px;font-weight:700}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.day{background:rgba(255,255,255,.04);border-radius:12px;padding:8px;min-height:64px;font-size:.8rem}
+.day.today{outline:2px solid #a855f7}
+.day .d{font-weight:700;font-size:.82rem}.day .s{color:#c4b5fd;font-weight:700;margin:3px 0}
+.day .sl{color:#a5a0bd;line-height:1.35}
+.day.off .s{color:#6b6685}
+.hist{background:rgba(255,255,255,.05);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.hist .t{font-weight:700}.hist .a{color:#86efac}.hist .b{color:#fca5a5;text-decoration:line-through}
+@media(max-width:700px){.days{grid-template-columns:1fr}.day{min-height:0;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.day .sl{width:100%}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📅 Tess<span>planning</span></h1>
+  <div class="bar"><button id="r" onclick="refresh()">Relever maintenant</button><span class="muted" id="info"></span></div>
+  <div id="err"></div>
+  <div id="next"></div>
+  <h2>Historique des changements</h2>
+  <div id="hist"></div>
+  <h2>Semaines</h2>
+  <div id="weeks"></div>
+</div>
+<script>
+const h = m => Math.floor(m/60) + 'h' + String(m%60).padStart(2,'0');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fdt = s => s ? new Date(s).toLocaleString('fr-FR',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '—';
+async function load(){
+  const v = await (await fetch('api/view')).json();
+  document.getElementById('info').textContent = `Dernier relevé : ${fdt(v.last_ok)} · relevé auto chaque jour à ${v.check_time}`;
+  document.getElementById('err').innerHTML = !v.configured
+    ? '<div class="err">Renseigne ton e-mail et ton mot de passe Flexiplanning dans les réglages de l’appli (onglet Configuration).</div>'
+    : v.last_error ? `<div class="err">Dernier essai (${fdt(v.last_check)}) : ${esc(v.last_error)}</div>` : '';
+  document.getElementById('next').innerHTML = v.next ? `<div class="next">Prochain jour travaillé : <b>${esc(v.next.label)} · ${esc(v.next.sum)}</b></div>` : '';
+  document.getElementById('hist').innerHTML = v.history.length ? v.history.map(c => `
+    <div class="hist"><div class="t">${esc(c.label)} <span class="muted">— vu le ${fdt(c.seen)}</span></div>
+    <div><span class="b">${esc(c.before_sum)}</span> → <span class="a">${esc(c.after_sum)}</span></div>
+    <div class="muted">Avant : ${esc(c.before.join(' · ') || 'repos')}<br>Après : ${esc(c.after.join(' · ') || 'repos')}</div></div>`).join('')
+    : '<div class="muted">Aucun changement détecté pour l’instant.</div>';
+  document.getElementById('weeks').innerHTML = v.weeks.filter(w => w.known).map(w => `
+    <div class="week"><div class="wh"><span>Semaine du ${new Date(w.monday).toLocaleDateString('fr-FR',{day:'2-digit',month:'long'})}</span><span>${h(w.minutes)}</span></div>
+    <div class="days">${w.days.map(d => `<div class="day ${d.today?'today':''} ${d.slots.length?'':'off'}">
+      <div class="d">${esc(d.label)}</div><div class="s">${esc(d.sum)}${d.minutes?` <span class="muted">(${h(d.minutes)})</span>`:''}</div>
+      <div class="sl">${d.slots.map(esc).join('<br>')}</div></div>`).join('')}</div></div>`).join('') || '<div class="muted">Pas encore de relevé.</div>';
+}
+async function refresh(){
+  const b = document.getElementById('r'); b.disabled = true; b.textContent = 'Relevé en cours…';
+  try { const r = await (await fetch('api/refresh', {method:'POST'})).json(); if (!r.ok) alert(r.error); } catch(e) { alert(e); }
+  b.disabled = false; b.textContent = 'Relever maintenant'; load();
+}
+load();
+</script>
+</body>
+</html>

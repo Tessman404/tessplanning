@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""Tessplanning : le planning de travail Flexiplanning de Thomas, relevé chaque jour.
+
+- Se connecte à Flexiplanning avec l'e-mail et le mot de passe des options de l'appli.
+- Relève les créneaux de la semaine passée et des semaines à venir.
+- Compare avec le relevé précédent et garde l'historique de chaque changement.
+- Page réservée au compte Home Assistant du propriétaire (owner_user_id) : rien n'est publié
+  dans des capteurs HA, pour que les autres comptes ne puissent pas le lire.
+Python standard uniquement.
+"""
+import datetime as dt
+import html as htmlmod
+import http.cookiejar
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DATA = "/data" if os.path.isdir("/data") else os.path.join(BASE, "data")
+os.makedirs(DATA, exist_ok=True)
+DB_PATH = os.path.join(DATA, "planning.json")
+LOCK = threading.RLock()
+RUN_LOCK = threading.Lock()
+SITE = "https://flexiplanningext.g-d-t.fr"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+HA_URL = "http://supervisor/core" if os.environ.get("SUPERVISOR_TOKEN") else os.environ.get("HA_URL", "")
+HA_TOKEN = os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HA_TOKEN", "")
+JOURS = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."]
+
+
+def _options():
+    try:
+        with open("/data/options.json", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {k: os.environ.get(k.upper(), "") for k in ("email", "password", "owner_user_id", "notify_service")}
+
+
+OPT = _options()
+EMAIL = (OPT.get("email") or "").strip()
+PASSWORD = OPT.get("password") or ""
+OWNER = (OPT.get("owner_user_id") or "").strip()
+NOTIFY = (OPT.get("notify_service") or "").strip().removeprefix("notify.")
+CHECK_TIME = (OPT.get("check_time") or "06:30").strip()
+WEEKS = int(OPT.get("weeks_ahead") or 4)
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def now():
+    return dt.datetime.now()
+
+
+# ---------------------------------------------------------------- stockage
+def load():
+    try:
+        with open(DB_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    d.setdefault("days", {})        # "2026-12-08": ["09:30-11:00 Formation", ...]
+    d.setdefault("history", [])     # changements détectés
+    d.setdefault("last_check", "")
+    d.setdefault("last_ok", "")
+    d.setdefault("last_error", "")
+    d.setdefault("endpoint", None)  # comment le site donne ses créneaux, trouvé au premier relevé
+    return d
+
+
+def save(d):
+    tmp = DB_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, DB_PATH)
+
+
+# ---------------------------------------------------------------- site Flexiplanning
+class Site:
+    def __init__(self):
+        self.jar = http.cookiejar.CookieJar()
+        self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+
+    def req(self, path, data=None, method=None, headers=None, json_body=None):
+        url = path if path.startswith("http") else SITE + path
+        h = {"User-Agent": UA, "Accept-Language": "fr-FR,fr;q=0.9"}
+        body = None
+        if json_body is not None:
+            body = json.dumps(json_body).encode()
+            h["Content-Type"] = "application/json; charset=utf-8"
+        elif data is not None:
+            body = urllib.parse.urlencode(data).encode()
+            h["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+        h.update(headers or {})
+        r = urllib.request.Request(url, data=body, headers=h, method=method or ("POST" if body is not None else "GET"))
+        with self.op.open(r, timeout=40) as resp:
+            return resp.geturl(), resp.read().decode("utf-8", "replace")
+
+    def login(self):
+        if not EMAIL or not PASSWORD:
+            raise RuntimeError("E-mail ou mot de passe manquant dans les réglages de l'appli")
+        _, page = self.req("/Account/Login")
+        forms = re.findall(r"<form\b([^>]*)>(.*?)</form>", page, re.S | re.I)
+        form = next((f for f in forms if re.search(r"type=[\"']?password", f[1], re.I)), None)
+        if not form:
+            raise RuntimeError("Formulaire de connexion introuvable")
+        m = re.search(r"action=[\"']([^\"']*)", form[0], re.I)
+        action = htmlmod.unescape(m.group(1)) if m and m.group(1) else "/Account/Login"
+        fields = {}
+        for tag in re.findall(r"<input\b[^>]*>", form[1], re.I):
+            name = re.search(r"name=[\"']([^\"']+)", tag, re.I)
+            if not name:
+                continue
+            typ = (re.search(r"type=[\"']?([a-z]+)", tag, re.I) or [None, "text"])[1].lower()
+            val = re.search(r"value=[\"']([^\"']*)", tag, re.I)
+            n = name.group(1)
+            if typ == "password":
+                fields[n] = PASSWORD
+            elif typ in ("email", "text") and n not in fields:
+                fields[n] = EMAIL
+            elif typ == "checkbox":
+                fields[n] = "true"  # « se souvenir de moi »
+            elif val:
+                fields[n] = htmlmod.unescape(val.group(1))
+        url, page = self.req(action, data=fields)
+        if "/Account/Login" in url and re.search(r"type=[\"']?password", page, re.I):
+            raise RuntimeError("Connexion refusée par Flexiplanning (vérifie l'e-mail et le mot de passe)")
+        return page
+
+    # ---- trouver d'où le calendrier tire ses créneaux
+    def candidates(self, home):
+        scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", home, re.S | re.I)
+        for src in re.findall(r"<script\b[^>]*src=[\"']([^\"']+)", home, re.I):
+            u = htmlmod.unescape(src)
+            if u.startswith("http") and not u.startswith(SITE):
+                continue
+            if re.search(r"jquery|bootstrap|moment|fullcalendar|modernizr|popper|select2|datatables|\.min\.js", u, re.I):
+                continue
+            try:
+                scripts.append(self.req(u)[1])
+            except Exception as e:
+                log("script", u, ":", e)
+        code = "\n".join(scripts)
+        found = []
+        for m in re.finditer(r"[\"'](/[A-Za-z][\w\-]*/[\w\-]+(?:/[\w\-]+)?)[\"']", code):
+            p = m.group(1)
+            if p in found or re.search(r"\.(js|css|png|jpg|svg|ico)$|/Account/|Logoff|Logout", p, re.I):
+                continue
+            found.append(p)
+            ctx = code[max(0, m.start() - 160): m.end() + 160].replace("\n", " ")
+            log("piste :", p, "|", re.sub(r"\s+", " ", ctx)[:330])
+        score = lambda p: -sum(k in p.lower() for k in ("event", "planning", "calend", "agenda", "creneau", "get", "load", "affect"))
+        known = ["/Home/GetMyEvents"]  # vu dans le navigateur : le calendrier charge ses créneaux ici (POST)
+        return known + [p for p in sorted(found, key=score) if p not in known]
+
+    def try_endpoint(self, path, start, end):
+        s, e = start.isoformat(), end.isoformat()
+        variants = [
+            ("form", {"start": s, "end": e}),
+            ("form", {"start": s + "T00:00:00", "end": e + "T00:00:00"}),
+            ("form", {"start": s + "T00:00:00" + TZ(), "end": e + "T00:00:00" + TZ()}),
+            ("form", {"startDate": s, "endDate": e}),
+            ("form", {"dateDebut": s, "dateFin": e}),
+            ("json", {"start": s, "end": e}),
+            ("get", {"start": s, "end": e}),
+        ]
+        for kind, params in variants:
+            try:
+                if kind == "get":
+                    _, txt = self.req(path + "?" + urllib.parse.urlencode(params), headers={"X-Requested-With": "XMLHttpRequest"})
+                elif kind == "json":
+                    _, txt = self.req(path, json_body=params, headers={"X-Requested-With": "XMLHttpRequest"})
+                else:
+                    _, txt = self.req(path, data=params, headers={"X-Requested-With": "XMLHttpRequest"})
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 405):
+                    return None
+                continue
+            except Exception:
+                continue
+            evs = parse_events(txt)
+            if evs is not None:
+                v0 = params[list(params)[0]]
+                return {"path": path, "kind": kind, "keys": list(params.keys()),
+                        "suffix": "T00:00:00" in v0, "tz": v0.endswith(TZ()) and "T" in v0}
+        return None
+
+    def fetch(self, ep, start, end):
+        s, e = start.isoformat(), end.isoformat()
+        if ep.get("suffix"):
+            s, e = s + "T00:00:00", e + "T00:00:00"
+        if ep.get("tz"):
+            s, e = s + TZ(), e + TZ()
+        params = dict(zip(ep["keys"], (s, e)))
+        hx = {"X-Requested-With": "XMLHttpRequest"}
+        if ep["kind"] == "get":
+            _, txt = self.req(ep["path"] + "?" + urllib.parse.urlencode(params), headers=hx)
+        elif ep["kind"] == "json":
+            _, txt = self.req(ep["path"], json_body=params, headers=hx)
+        else:
+            _, txt = self.req(ep["path"], data=params, headers=hx)
+        evs = parse_events(txt)
+        if evs is None:
+            raise RuntimeError("Réponse inattendue du site (format changé ?)")
+        return evs
+
+
+def TZ():
+    off = dt.datetime.now().astimezone().utcoffset() or dt.timedelta()
+    m = int(off.total_seconds() // 60)
+    return f"{'+' if m >= 0 else '-'}{abs(m) // 60:02d}:{abs(m) % 60:02d}"
+
+
+def parse_events(txt):
+    """Renvoie une liste de créneaux {date, start, end, label}, ou None si ce n'est pas un planning."""
+    try:
+        data = json.loads(txt)
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        data = next((v for v in data.values() if isinstance(v, list)), data.get("d") if isinstance(data.get("d"), list) else None)
+    if not isinstance(data, list):
+        return None
+    out = []
+    for x in data:
+        if not isinstance(x, dict):
+            return None
+        st = x.get("start") or x.get("Start") or x.get("dateDebut") or x.get("DateDebut")
+        en = x.get("end") or x.get("End") or x.get("dateFin") or x.get("DateFin")
+        if not st:
+            return None
+        a, b = to_dt(st), to_dt(en) if en else None
+        if not a:
+            return None
+        label = x.get("title") or x.get("Title") or x.get("libelle") or x.get("Libelle") or x.get("description") or ""
+        label = re.sub(r"<[^>]+>", " ", htmlmod.unescape(str(label)))
+        label = re.sub(r"^\s*\d{1,2}[:h]\d{2}\s*-\s*\d{1,2}[:h]\d{2}\s*-?\s*", "", label)
+        out.append({"date": a.date().isoformat(), "start": a.strftime("%H:%M"),
+                    "end": b.strftime("%H:%M") if b else "", "label": re.sub(r"\s+", " ", label).strip()})
+    return out
+
+
+def to_dt(v):
+    v = str(v)
+    m = re.match(r"/Date\((\d+)", v)
+    if m:
+        return dt.datetime.fromtimestamp(int(m.group(1)) / 1000)
+    try:
+        d = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return d.astimezone().replace(tzinfo=None) if d.tzinfo else d
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------- relevé et comparaison
+def day_label(iso):
+    d = dt.date.fromisoformat(iso)
+    return f"{JOURS[d.weekday()]} {d.strftime('%d/%m')}"
+
+
+def summary(slots):
+    if not slots:
+        return "repos"
+    times = [s.split(" ", 1)[0] for s in slots]
+    return f"{times[0].split('-')[0]}–{times[-1].split('-')[1]}"
+
+
+def worked_minutes(slots):
+    total = 0
+    for s in slots:
+        t, _, lab = s.partition(" ")
+        if "pause" in lab.lower():
+            continue
+        try:
+            a, b = t.split("-")
+            total += (int(b[:2]) * 60 + int(b[3:])) - (int(a[:2]) * 60 + int(a[3:]))
+        except ValueError:
+            pass
+    return total
+
+
+def run_check(reason="programmé"):
+    if not RUN_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "Relevé déjà en cours"}
+    try:
+        return _run_check(reason)
+    finally:
+        RUN_LOCK.release()
+
+
+def _run_check(reason):
+    with LOCK:
+        d = load()
+    today = dt.date.today()
+    start = today - dt.timedelta(days=today.weekday() + 7)          # lundi de la semaine dernière
+    end = today - dt.timedelta(days=today.weekday()) + dt.timedelta(weeks=WEEKS + 1)
+    log(f"Relevé ({reason}) du {start} au {end}")
+    try:
+        site = Site()
+        home = site.login()
+        ep = d.get("endpoint")
+        if ep:
+            try:
+                events = site.fetch(ep, start, end)
+            except Exception as e:
+                log("Accès habituel en échec, nouvelle recherche :", e)
+                ep = None
+        if not ep:
+            for path in site.candidates(home)[:40]:
+                ep = site.try_endpoint(path, start, end)
+                if ep:
+                    log("Planning trouvé via", ep)
+                    break
+            if not ep:
+                raise RuntimeError("Je n'ai pas trouvé où le site range le planning (voir le journal de l'appli)")
+            events = site.fetch(ep, start, end)
+    except Exception as e:
+        log("Erreur :", e)
+        with LOCK:
+            d = load()
+            d["last_check"], d["last_error"] = now().isoformat(timespec="minutes"), str(e)
+            save(d)
+        return {"ok": False, "error": str(e)}
+
+    new = {}
+    for ev in events:
+        new.setdefault(ev["date"], []).append(f"{ev['start']}-{ev['end']} {ev['label']}".strip())
+    for k in new:
+        new[k] = sorted(set(new[k]))
+    first_run = not d["days"]
+    changes = []
+    with LOCK:
+        d = load()
+        d["endpoint"] = ep
+        cur = start
+        while cur < end:
+            k = cur.isoformat()
+            before, after = d["days"].get(k, []), new.get(k, [])
+            if before != after and cur >= today and not first_run:
+                changes.append({"seen": now().isoformat(timespec="minutes"), "day": k,
+                                "before": before, "after": after,
+                                "before_sum": summary(before), "after_sum": summary(after)})
+            if after or k in d["days"]:
+                d["days"][k] = after
+            cur += dt.timedelta(days=1)
+        d["history"] = (changes + d["history"])[:500]
+        d["last_check"] = d["last_ok"] = now().isoformat(timespec="minutes")
+        d["last_error"] = ""
+        save(d)
+    log(f"Relevé terminé : {len(events)} créneaux, {len(changes)} changement(s)")
+    if changes:
+        notify(changes)
+    return {"ok": True, "changes": len(changes), "slots": len(events)}
+
+
+def notify(changes):
+    if not NOTIFY or not HA_TOKEN:
+        return
+    lines = [f"{day_label(c['day'])} : {c['before_sum']} → {c['after_sum']}" for c in changes[:8]]
+    msg = "\n".join(lines) + (f"\n… et {len(changes) - 8} autre(s)" if len(changes) > 8 else "")
+    try:
+        req = urllib.request.Request(f"{HA_URL}/api/services/notify/{NOTIFY}", method="POST",
+                                     data=json.dumps({"title": "📅 Planning modifié", "message": msg}).encode(),
+                                     headers={"Authorization": f"Bearer {HA_TOKEN}", "Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=20).read()
+    except Exception as e:
+        log("Notification :", e)
+
+
+def view():
+    with LOCK:
+        d = load()
+    today = dt.date.today()
+    monday = today - dt.timedelta(days=today.weekday())
+    weeks = []
+    for w in range(-1, WEEKS + 1):
+        ws = monday + dt.timedelta(weeks=w)
+        days = []
+        for i in range(7):
+            k = (ws + dt.timedelta(days=i)).isoformat()
+            slots = d["days"].get(k, [])
+            days.append({"day": k, "label": day_label(k), "slots": slots, "sum": summary(slots),
+                         "minutes": worked_minutes(slots), "today": k == today.isoformat()})
+        weeks.append({"monday": ws.isoformat(), "days": days, "minutes": sum(x["minutes"] for x in days),
+                      "known": any(x["day"] in d["days"] for x in days)})
+    nxt = next(({"day": k, "label": day_label(k), "sum": summary(v)} for k, v in sorted(d["days"].items())
+                if k >= today.isoformat() and v and (k > today.isoformat() or summary(v).split("–")[-1] > now().strftime("%H:%M"))), None)
+    return {"weeks": weeks, "next": nxt, "history": [dict(h, label=day_label(h["day"])) for h in d["history"][:100]],
+            "last_check": d["last_check"], "last_ok": d["last_ok"], "last_error": d["last_error"],
+            "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD)}
+
+
+def loop():
+    time.sleep(15)
+    with LOCK:
+        done = load()["last_ok"][:10] == dt.date.today().isoformat()
+    if not done:
+        run_check("démarrage")
+    last_day = dt.date.today().isoformat()
+    while True:
+        try:
+            t = now()
+            if t.strftime("%H:%M") >= CHECK_TIME and t.date().isoformat() != last_day:
+                last_day = t.date().isoformat()
+                run_check("quotidien")
+        except Exception as e:
+            log("boucle :", e)
+        time.sleep(30)
+
+
+# ---------------------------------------------------------------- page web (réservée au propriétaire)
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _allowed(self):
+        if self.client_address[0] not in ("172.30.32.2", "127.0.0.1"):
+            return False
+        return not OWNER or self.headers.get("X-Remote-User-Id", "") == OWNER
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _deny(self):
+        self._send(403, "<h2 style='font-family:sans-serif'>🔒 Planning privé</h2>".encode(), "text/html; charset=utf-8")
+
+    def do_GET(self):
+        if not self._allowed():
+            return self._deny()
+        p = urlparse(self.path).path.rstrip("/") or "/"
+        if p in ("/", "/index.html"):
+            with open(os.path.join(BASE, "web", "index.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if p == "/api/view":
+            return self._send(200, view())
+        self._send(404, {"ok": False})
+
+    def do_POST(self):
+        if not self._allowed():
+            return self._deny()
+        p = urlparse(self.path).path.rstrip("/")
+        if p == "/api/refresh":
+            return self._send(200, run_check("manuel"))
+        self._send(404, {"ok": False})
+
+
+def main():
+    threading.Thread(target=loop, daemon=True).start()
+    log("Tessplanning démarré" + ("" if EMAIL and PASSWORD else " — renseigne l'e-mail et le mot de passe dans les réglages"))
+    ThreadingHTTPServer(("0.0.0.0", 8098), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
