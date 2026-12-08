@@ -275,17 +275,22 @@ def summary(slots):
 
 
 def worked_minutes(slots):
-    total = 0
+    """Minutes travaillées : créneaux réunis (ceux qui se chevauchent ne comptent qu'une fois), pauses déduites."""
+    work, pauses = [], []
     for s in slots:
         t, _, lab = s.partition(" ")
-        if "pause" in lab.lower():
-            continue
         try:
             a, b = t.split("-")
-            total += (int(b[:2]) * 60 + int(b[3:])) - (int(a[:2]) * 60 + int(a[3:]))
+            iv = (int(a[:2]) * 60 + int(a[3:]), int(b[:2]) * 60 + int(b[3:]))
         except ValueError:
-            pass
-    return total
+            continue
+        (pauses if "pause" in lab.lower() else work).append(iv)
+    minutes = set()
+    for a, b in work:
+        minutes.update(range(a, b))
+    for a, b in pauses:
+        minutes.difference_update(range(a, b))
+    return len(minutes)
 
 
 def run_check(reason="programmé"):
