@@ -17,7 +17,7 @@ options:
   password: ""
   owner_user_id: "00315cd788fd47a0b6ec34ceae1a1606"
   notify_service: ""
-  check_time: "06:30"
+  check_time: "19:00"
   weeks_ahead: 4
 schema:
   email: str

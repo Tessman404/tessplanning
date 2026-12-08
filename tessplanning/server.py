@@ -49,7 +49,7 @@ EMAIL = (OPT.get("email") or "").strip()
 PASSWORD = OPT.get("password") or ""
 OWNER = (OPT.get("owner_user_id") or "").strip()
 NOTIFY = (OPT.get("notify_service") or "").strip().removeprefix("notify.")
-CHECK_TIME = (OPT.get("check_time") or "06:30").strip()
+CHECK_TIME = (OPT.get("check_time") or "19:00").strip()
 WEEKS = int(OPT.get("weeks_ahead") or 4)
 
 
