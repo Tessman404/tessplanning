@@ -108,13 +108,14 @@ def fetch(user, password, weeks_ahead=4):
         page.on("response", on_response)
         try:
             _login(page, user, password)
-            for _ in range(3):           # attendre que la page Temps ait interrogé l'API
+            for _ in range(3):           # ouvrir la page Temps et attendre qu'elle interroge l'API
                 if got["balances"] is not None and worker["id"]:
                     break
                 try:
-                    page.wait_for_response(lambda r: "time-off-balances" in r.url, timeout=20000)
-                except Exception:
-                    page.goto(BASE + "/static/redbox/time/balances", wait_until="domcontentloaded", timeout=60000)
+                    with page.expect_response(lambda r: "time-off-balances" in r.url, timeout=30000):
+                        page.goto(BASE + "/static/redbox/time/balances", wait_until="domcontentloaded", timeout=60000)
+                except Exception as e:
+                    log("page Temps sans réponse :", type(e).__name__)
             page.wait_for_timeout(1500)
             if not worker["id"]:
                 raise RuntimeError("Identifiant salarié ADP introuvable")
