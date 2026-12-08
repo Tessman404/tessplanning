@@ -596,7 +596,8 @@ class Handler(BaseHTTPRequestHandler):
     def _allowed(self):
         if self.client_address[0] not in ("172.30.32.2", "127.0.0.1"):
             return False
-        return not OWNER or self.headers.get("X-Remote-User-Id", "") == OWNER
+        allowed = {u.strip() for u in OWNER.split(",") if u.strip()}   # comptes HA autorisés (toi + kiosque cuisine)
+        return not allowed or self.headers.get("X-Remote-User-Id", "") in allowed
 
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
         b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
