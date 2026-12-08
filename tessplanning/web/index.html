@@ -381,7 +381,7 @@ async function load(){
     : V.last_error ? `<div class="err">Dernier essai (${fdt(V.last_check)}) : ${esc(V.last_error)}</div>` : '';
   document.getElementById('hist').innerHTML = V.history.length ? V.history.map(c => `
     <div class="hist"><b>${esc(c.label)}</b> <span class="muted">— vu le ${fdt(c.seen)}</span><br>
-    <span class="b">${esc(c.before_sum)}</span> → <span class="a">${esc(c.after_sum)}</span>
+    ${c.before_sum !== c.after_sum ? `<span class="b">${esc(c.before_sum)}</span> → <span class="a">${esc(c.after_sum)}</span>` : `<span class="muted">Horaires inchangés, activité modifiée :</span> <span class="b">${esc(c.before.filter(x => !c.after.includes(x)).join(', '))}</span> → <span class="a">${esc(c.after.filter(x => !c.before.includes(x)).join(', '))}</span>`}
     <div class="muted">Avant : ${esc(c.before.join(' · ') || 'repos')}<br>Après : ${esc(c.after.join(' · ') || 'repos')}</div></div>`).join('')
     : '<div class="muted">Aucun changement détecté pour l’instant.</div>';
   const box = (cls, titre, j) => `<div class="${cls}"><small>${titre} · ${esc(j.label)}</small><b>${j.known ? (j.sum === 'repos' ? 'Repos' : esc(j.sum)) : 'Pas encore relevé'}</b>${j.minutes ? ` <span class="muted">(${hm(j.minutes)})</span>` : ''}</div>`;

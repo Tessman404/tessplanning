@@ -520,8 +520,16 @@ def run_adp():
         ADP_LOCK.release()
 
 
+def change_text(c):
+    if c["before_sum"] != c["after_sum"]:
+        return f"{c['before_sum']} → {c['after_sum']}"
+    gone = [x for x in c["before"] if x not in c["after"]]
+    new = [x for x in c["after"] if x not in c["before"]]
+    return "horaires inchangés · " + ", ".join(gone) + " → " + ", ".join(new)
+
+
 def notify(changes):
-    lines = [f"{day_label(c['day'])} : {c['before_sum']} → {c['after_sum']}" for c in changes[:8]]
+    lines = [f"{day_label(c['day'])} : {change_text(c)}" for c in changes[:8]]
     msg = "\n".join(lines) + (f"\n… et {len(changes) - 8} autre(s)" if len(changes) > 8 else "")
     send_notification("📅 Planning modifié", msg)
 
@@ -564,7 +572,7 @@ def view():
         return {"day": k, "label": day_label(k), "known": sl is not None,
                 "sum": summary(sl or []), "minutes": worked_minutes(sl or [])}
     jour, demain = one(today), one(today + dt.timedelta(days=1))
-    return {"weeks": weeks, "today": jour, "tomorrow": demain, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"])) for h in d["history"][:100]],
+    return {"weeks": weeks, "today": jour, "tomorrow": demain, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"]), text=change_text(h)) for h in d["history"][:100]],
             "last_check": d["last_check"], "last_ok": d["last_ok"], "last_error": d["last_error"],
             "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD),
             "adp": dict(d["adp"], configured=bool(ADP_USER and ADP_PASSWORD))}
@@ -576,12 +584,18 @@ def loop():
         done = load()["last_ok"][:10] == dt.date.today().isoformat()
     if not done:
         run_check("démarrage")
-    last_day = dt.date.today().isoformat()
     while True:
         try:
             t = now()
-            if t.strftime("%H:%M") >= CHECK_TIME and t.date().isoformat() != last_day:
-                last_day = t.date().isoformat()
+            today = t.date().isoformat()
+            with LOCK:
+                last_sched = load().get("last_sched", "")
+            # le relevé de l'heure prévue, une fois par jour, même si l'appli a redémarré dans la journée
+            if t.strftime("%H:%M") >= CHECK_TIME and last_sched != today:
+                with LOCK:
+                    d = load()
+                    d["last_sched"] = today
+                    save(d)
                 run_check("quotidien")
         except Exception as e:
             log("boucle :", e)
