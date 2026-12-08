@@ -10,11 +10,24 @@
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#ede9fe;min-height:100vh;
   background:radial-gradient(1100px 620px at 8% -8%,rgba(139,92,246,.35),transparent 60%),radial-gradient(900px 520px at 105% 8%,rgba(236,72,153,.22),transparent 60%),linear-gradient(160deg,#0d0a17 0%,#160f26 55%,#0b0814 100%) fixed}
 .wrap{max-width:1500px;margin:0 auto;padding:12px}
-body.wide .wrap{max-width:none;padding:10px 14px}
-/* écran de la cuisine : toute la largeur, aujourd'hui/demain et congés côte à côte */
-body.wide .top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:10px;align-items:stretch;margin-bottom:10px}
-body.wide .top .jj{grid-template-columns:1fr;margin:0}
-body.wide .top #adp{margin:0!important}
+body.wide .wrap{max-width:none;padding:8px 12px;height:100vh;display:flex;flex-direction:column}
+body.wide{overflow:hidden}
+/* écran de la cuisine : tout sur un seul écran, sans défilement */
+body.wide .nav{margin-bottom:8px}
+body.wide .layout{flex:1;min-height:0;display:grid;grid-template-columns:430px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"a c" "b c";gap:10px}
+body.wide .top{grid-area:a;display:flex;flex-direction:column;gap:8px}
+body.wide .top .jj{margin:0;gap:8px}
+body.wide .jj div{padding:9px 12px}.body.wide .jj b{font-size:1.1rem}
+body.wide .top #adp{margin:0!important;padding:10px}
+body.wide .cpts{grid-template-columns:1fr 1fr;gap:7px}
+body.wide .cpt{padding:8px 10px}body.wide .cpt b{font-size:1.3rem}body.wide .cpt small{font-size:.7rem}
+body.wide .mainc{grid-area:c;min-height:0;display:flex;flex-direction:column}
+body.wide #cal{flex:1;min-height:0}
+body.wide #detail{display:none}
+body.wide .side2{grid-area:b;min-height:0;overflow:auto}
+body.wide .side2 h3{margin:4px 0 6px}
+body.wide .weeks span{padding:4px 9px;font-size:.78rem}
+body.wide .hist{padding:6px 9px;font-size:.8rem}
 /* barre des onglets, identique au tableau de bord */
 .nav{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:8px;margin-bottom:14px}
 .nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:50px;border-radius:14px;
@@ -100,11 +113,12 @@ h3{font-size:1rem;margin:18px 0 8px;color:#c4b5fd}
 <div class="wrap">
   <div class="nav" id="nav"></div>
   <div id="err"></div>
+  <div class="layout">
   <div class="top">
   <div class="jj" id="jj"></div>
   <div class="card" id="adp" style="margin-bottom:10px;display:none"></div>
   </div>
-  <div class="card">
+  <div class="card mainc">
     <div class="tools">
       <div class="grp"><button class="btn" id="vPerso" onclick="setView('perso')">Personnel</button><button class="btn" id="vTeam" onclick="setView('team')">Équipe</button></div>
       <button class="btn" id="today" onclick="goToday()">Aujourd'hui</button>
@@ -119,11 +133,14 @@ h3{font-size:1rem;margin:18px 0 8px;color:#c4b5fd}
     <div class="sum" id="sum"></div>
     <div id="detail"></div>
   </div>
+  <div class="side2">
   <h3>Heures par semaine</h3>
   <div class="weeks" id="weeks"></div>
   <div class="muted" id="info" style="margin-top:8px"></div>
   <h3>Historique des changements</h3>
   <div id="hist"></div>
+  </div>
+  </div>
 </div>
 <script>
 // ---------- barre d'onglets : renvoie vers le tableau de bord d'où l'on vient
@@ -150,7 +167,17 @@ function go(path){
 })();
 
 // ---------- planning
-const H0 = 7, H1 = 22, PX = 0.8;            // 07 h → 22 h, 0,8 px par minute (48 px / heure)
+let H0 = 7, H1 = 22, PX = 0.8;              // 07 h → 22 h, 0,8 px par minute (48 px / heure)
+function fitScreen(days){                   // écran cuisine : la grille tient dans la hauteur disponible
+  if (!document.body.classList.contains('wide')) { H0 = 7; H1 = 22; PX = 0.8; return; }
+  let a = 9*60, z = 19*60;
+  for (const d of days) for (const e of slotsOf(dayData(iso(d)))) { a = Math.min(a, e.a); z = Math.max(z, e.b); }
+  H0 = Math.max(6, Math.floor(a/60)); H1 = Math.min(23, Math.ceil(z/60));
+  const box = document.getElementById('cal').getBoundingClientRect();
+  const avail = window.innerHeight - box.top - 46 - 52;   // moins l en-tête des jours, le total et la marge
+  PX = Math.max(0.35, avail / ((H1-H0)*60));
+}
+window.addEventListener('resize', () => V && render());
 const FALLBACK = {'formation':'#7CF27C','nomadis':'#22A447','briefing':'#A9CFE0','pause':'#F21B1B','joker':'#FFFF33',
   'divers':'#F5E6C8','file express':'#CFCF5E','rendez-vous':'#1565C0','rdv':'#1565C0','réunion':'#A21CAF','merci':'#A21CAF'};
 const JOURS = ['dim.','lun.','mar.','mer.','jeu.','ven.','sam.'];
@@ -264,6 +291,7 @@ function render(){
   document.getElementById('today').disabled = days.some(d => iso(d) === todayK);
   document.getElementById('mDay').classList.toggle('on', mode === 'day');
   document.getElementById('mWeek').classList.toggle('on', mode === 'week');
+  fitScreen(days);
   const H = (H1-H0)*60*PX;
   let html = `<div class="cal" style="grid-template-columns:44px repeat(${days.length},1fr)"><div class="hd"></div>`;
   html += days.map(d => { const dd = dayData(iso(d)); return `<div class="hd ${iso(d)===todayK?'today':''}">${JOURS[d.getDay()]} ${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}<small>${dd.slots.length ? esc(dd.sum)+' · '+hm(dd.minutes) : 'repos'}</small>${(() => { const l = leaveOn(iso(d)); return l ? `<span class="cg">🌴 ${esc(l.kind || 'Congé')}</span>` : ''; })()}${(() => { const e = punches(iso(d)); return e ? `<span class="mm" style="color:#1565c0" title="Pointages ADP">🕘 ${esc(e)}</span>` : ''; })()}</div>`; }).join('');
