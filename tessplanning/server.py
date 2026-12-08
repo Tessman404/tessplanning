@@ -41,7 +41,7 @@ def _options():
         with open("/data/options.json", encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
-        return {k: os.environ.get(k.upper(), "") for k in ("email", "password", "owner_user_id", "notify_service")}
+        return {k: os.environ.get(k.upper(), "") for k in ("email", "password", "owner_user_id", "notify_service", "adp_username", "adp_password")}
 
 
 OPT = _options()
@@ -51,6 +51,8 @@ OWNER = (OPT.get("owner_user_id") or "").strip()
 NOTIFY = (OPT.get("notify_service") or "").strip().removeprefix("notify.")
 CHECK_TIME = (OPT.get("check_time") or "19:00").strip()
 WEEKS = int(OPT.get("weeks_ahead") or 4)
+ADP_USER = (OPT.get("adp_username") or "").strip()
+ADP_PASSWORD = OPT.get("adp_password") or ""
 
 
 def log(*a):
@@ -74,7 +76,8 @@ def load():
     d.setdefault("last_ok", "")
     d.setdefault("last_error", "")
     d.setdefault("endpoint", None)  # comment le site donne ses créneaux, trouvé au premier relevé
-    d.setdefault("colors", {})      # couleur de chaque activité, comme sur le site
+    d.setdefault("colors", {})
+    d.setdefault("adp", {})         # partie Temps d'ADP : compteurs, congés, horaires attendus      # couleur de chaque activité, comme sur le site
     return d
 
 
@@ -375,6 +378,8 @@ def _run_check(reason, start=None, end=None):
     log(f"Relevé terminé : {len(events)} créneaux, {len(changes)} changement(s)")
     if changes:
         notify(changes)
+    if reason != "à la demande":
+        run_adp()
     return {"ok": True, "changes": len(changes), "slots": len(events)}
 
 
@@ -472,14 +477,61 @@ def team_day(day):
     raise RuntimeError("Planning équipe illisible pour l'instant (voir le journal de l'appli)")
 
 
+# ---------------------------------------------------------------- ADP (partie Temps uniquement)
+ADP_LOCK = threading.Lock()
+
+
+def run_adp():
+    if not ADP_USER or not ADP_PASSWORD:
+        return {"ok": False, "error": "ADP non configuré"}
+    if not ADP_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "Relevé ADP déjà en cours"}
+    try:
+        import adp
+        try:
+            raw = adp.fetch(ADP_USER, ADP_PASSWORD, WEEKS)
+        except Exception as e:
+            log("ADP :", e)
+            with LOCK:
+                d = load()
+                d["adp"]["error"], d["adp"]["last_check"] = str(e), now().isoformat(timespec="minutes")
+                save(d)
+            return {"ok": False, "error": str(e)}
+        adp.dump(raw)
+        bal, req, exp = adp.parse_balances(raw["balances"]), adp.parse_requests(raw["requests"]), adp.parse_timecards(raw["timecards"])
+        msgs = []
+        with LOCK:
+            d = load()
+            old = {r["id"]: r for r in d["adp"].get("requests", [])}
+            had = bool(d["adp"].get("last_ok"))
+            for r in req:
+                o = old.get(r["id"])
+                if had and (o is None or o["status"] != r["status"]) and r["end"] >= dt.date.today().isoformat():
+                    per = day_label(r["start"]) + ("" if r["end"] == r["start"] else " → " + day_label(r["end"]))
+                    msgs.append(f"{r['kind'] or 'Congé'} {per} : {r['status'] or 'nouveau'}")
+            d["adp"] = {"balances": bal, "requests": req, "expected": exp, "error": "",
+                        "last_ok": now().isoformat(timespec="minutes"), "last_check": now().isoformat(timespec="minutes")}
+            save(d)
+        log(f"ADP : {len(bal)} compteur(s), {len(req)} congé(s), {len(exp)} jour(s) de fiche de présence")
+        if msgs:
+            send_notification("🌴 Congés ADP", "\n".join(msgs[:8]))
+        return {"ok": True, "balances": len(bal), "requests": len(req)}
+    finally:
+        ADP_LOCK.release()
+
+
 def notify(changes):
-    if not NOTIFY or not HA_TOKEN:
-        return
     lines = [f"{day_label(c['day'])} : {c['before_sum']} → {c['after_sum']}" for c in changes[:8]]
     msg = "\n".join(lines) + (f"\n… et {len(changes) - 8} autre(s)" if len(changes) > 8 else "")
+    send_notification("📅 Planning modifié", msg)
+
+
+def send_notification(title, msg):
+    if not NOTIFY or not HA_TOKEN:
+        return
     try:
         req = urllib.request.Request(f"{HA_URL}/api/services/notify/{NOTIFY}", method="POST",
-                                     data=json.dumps({"title": "📅 Planning modifié", "message": msg}).encode(),
+                                     data=json.dumps({"title": title, "message": msg}).encode(),
                                      headers={"Authorization": f"Bearer {HA_TOKEN}", "Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=20).read()
     except Exception as e:
@@ -514,7 +566,8 @@ def view():
     jour, demain = one(today), one(today + dt.timedelta(days=1))
     return {"weeks": weeks, "today": jour, "tomorrow": demain, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"])) for h in d["history"][:100]],
             "last_check": d["last_check"], "last_ok": d["last_ok"], "last_error": d["last_error"],
-            "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD)}
+            "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD),
+            "adp": dict(d["adp"], configured=bool(ADP_USER and ADP_PASSWORD))}
 
 
 def loop():
@@ -566,6 +619,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         if p == "/api/view":
             return self._send(200, view())
+        if p == "/api/adp-raw":       # réponses brutes d'ADP (Temps), pour vérifier la lecture
+            try:
+                with open(os.path.join(DATA, "adp_raw.json"), "rb") as f:
+                    return self._send(200, f.read())
+            except OSError:
+                return self._send(404, {"ok": False})
+        if p == "/api/adp-shot":      # capture de la dernière connexion ADP ratée
+            try:
+                with open(os.path.join(DATA, "adp_debug.png"), "rb") as f:
+                    return self._send(200, f.read(), "image/png")
+            except OSError:
+                return self._send(404, {"ok": False})
         self._send(404, {"ok": False})
 
     def do_POST(self):
@@ -574,6 +639,8 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path.rstrip("/")
         if p == "/api/refresh":
             return self._send(200, run_check("manuel"))
+        if p == "/api/adp":
+            return self._send(200, run_adp())
         if p == "/api/team":
             n = int(self.headers.get("Content-Length") or 0)
             try:
