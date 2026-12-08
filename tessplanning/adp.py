@@ -108,7 +108,10 @@ def fetch(user, password, weeks_ahead=4):
             if not worker["id"]:
                 raise RuntimeError("Identifiant salarié ADP introuvable")
             # tous les congés et absences posés (sans le filtre « 30 prochains jours » de la page)
-            r = page.request.get(f"{BASE}/time/v3/workers/{worker['id']}/time-off-requests", headers={"Accept": "application/json"})
+            t0 = dt.date.today()
+            flt = f"datePeriod/startDate ge '{(t0 - dt.timedelta(days=365)).isoformat()}' and datePeriod/endDate le '{(t0 + dt.timedelta(days=400)).isoformat()}'"
+            r = page.request.get(f"{BASE}/time/v3/workers/{worker['id']}/time-off-requests?$filter={urllib.parse.quote(flt)}",
+                                 headers={"Accept": "application/json"})
             if r.ok:
                 got["requests"] = r.json()
             else:
@@ -188,27 +191,24 @@ def parse_balances(raw):
 
 
 def parse_requests(raw):
+    """Congés et absences posés (les anomalies de pointage et heures en plus sont ignorées)."""
     out = []
-    for o in _walk(raw):
-        if not isinstance(o, dict):
-            continue
-        per = o.get("timeOffPeriod") or o.get("requestPeriod") or o.get("period")
-        if not isinstance(per, dict):
-            continue
-        start = str(per.get("startDate") or per.get("startDateTime") or "")[:10]
-        end = str(per.get("endDate") or per.get("endDateTime") or start)[:10]
-        if not start:
-            continue
-        status = _txt(o.get("requestStatusCode") or o.get("statusCode") or o.get("status"))
-        kind = _txt(o.get("timeOffPolicyCode") or o.get("policyCode") or o.get("timeOffTypeCode") or o.get("eventCode"))
-        rid = str(o.get("timeOffRequestID") or o.get("requestID") or o.get("itemID") or f"{kind}-{start}-{end}")
-        out.append({"id": rid, "start": start, "end": end, "status": status, "kind": kind})
-    seen, res = set(), []
-    for x in out:
-        if x["id"] not in seen:
-            seen.add(x["id"])
-            res.append(x)
-    return sorted(res, key=lambda x: x["start"])
+    for o in (raw or {}).get("timeOffRequests", []) or []:
+        st = o.get("requestStatusCode") or {}
+        for e in o.get("timeOffEntries", []) or []:
+            per = e.get("dateTimePeriod") or e.get("datePeriod") or {}
+            start = str(per.get("startDateTime") or per.get("startDate") or "")[:10]
+            end = str(per.get("endDateTime") or per.get("endDate") or start)[:10]
+            kind = _txt(e.get("payCode") or e.get("timeOffPolicyCode"))
+            if not start or re.search(r"anomalie|heures en", kind, re.I):
+                continue
+            a, z = str(per.get("startDateTime") or "")[11:16], str(per.get("endDateTime") or "")[11:16]
+            if start == end and a and z and a != "00:00":   # absence de quelques heures seulement
+                continue
+            out.append({"id": f"{o.get('timeOffRequestID')}-{start}", "start": start, "end": end, "kind": kind,
+                        "status": st.get("shortName") or st.get("codeValue") or "", "code": (st.get("codeValue") or "").lower(),
+                        "submitted": str(o.get("requestDateTime") or "")[:10]})
+    return sorted(out, key=lambda x: x["start"])
 
 
 def parse_timecards(raws):
