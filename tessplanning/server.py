@@ -407,9 +407,13 @@ def view():
                          "minutes": worked_minutes(slots), "today": k == today.isoformat()})
         weeks.append({"monday": ws.isoformat(), "days": days, "minutes": sum(x["minutes"] for x in days),
                       "known": any(x["day"] in d["days"] for x in days)})
-    nxt = next(({"day": k, "label": day_label(k), "sum": summary(v)} for k, v in sorted(d["days"].items())
-                if k >= today.isoformat() and v and (k > today.isoformat() or summary(v).split("–")[-1] > now().strftime("%H:%M"))), None)
-    return {"weeks": weeks, "next": nxt, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"])) for h in d["history"][:100]],
+    def one(day):
+        k = day.isoformat()
+        sl = d["days"].get(k)
+        return {"day": k, "label": day_label(k), "known": sl is not None,
+                "sum": summary(sl or []), "minutes": worked_minutes(sl or [])}
+    jour, demain = one(today), one(today + dt.timedelta(days=1))
+    return {"weeks": weeks, "today": jour, "tomorrow": demain, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"])) for h in d["history"][:100]],
             "last_check": d["last_check"], "last_ok": d["last_ok"], "last_error": d["last_error"],
             "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD)}
 
