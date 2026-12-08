@@ -1,7 +1,9 @@
 FROM python:3.12-slim
-ENV TZ=Europe/Paris PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-# navigateur invisible pour la connexion ADP
-RUN pip install --no-cache-dir tzdata playwright==1.49.1 && playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
+ENV TZ=Europe/Paris PYTHONUNBUFFERED=1
+# navigateur invisible (Chromium de Debian) pour la connexion ADP
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir tzdata playwright
 WORKDIR /app
 COPY server.py adp.py ./
 COPY web ./web

@@ -96,7 +96,8 @@ def fetch(user, password, weeks_ahead=4):
             log("réponse illisible", e)
 
     with sync_playwright() as p:
-        b = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        exe = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else None
+        b = p.chromium.launch(executable_path=exe, args=["--no-sandbox", "--disable-dev-shm-usage"])
         ctx = b.new_context(locale="fr-FR", timezone_id="Europe/Paris",
                             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
         page = ctx.new_page()
