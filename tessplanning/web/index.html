@@ -189,20 +189,20 @@ function leaveOn(k){
   const A = V && V.adp; if (!A || !A.requests) return null;
   return A.requests.find(r => r.start <= k && k <= r.end && !/refus|annul|cancel|reject/i.test(r.status)) || null;
 }
-function expectedSum(k){
+function punches(k){
   const e = V && V.adp && V.adp.expected && V.adp.expected[k];
-  return e && e.length ? e[0].split('-')[0] + '–' + e[e.length-1].split('-')[1] : null;
+  return e && e.length ? e.join(' · ') : null;
 }
 function renderAdp(){
   const A = V.adp || {}, box = document.getElementById('adp');
   if (!A.configured){ box.style.display = 'none'; return; }
   box.style.display = 'block';
-  const unit = u => /hour|heure|H$/i.test(u) ? 'h' : /day|jour|D$/i.test(u) ? 'j' : (u || '');
-  const fmt = (v,u) => unit(u) === 'h' && typeof v === 'number' ? hm(Math.round(v*60)) : String(v).replace('.', ',') + ' ' + unit(u);
+  const unit = u => /hour|heure/i.test(u) ? 'h' : /day|jour/i.test(u) ? 'j' : (u || '');
+  const fmt = (v,u) => unit(u) === 'h' ? (typeof v === 'number' ? hm(Math.round(v*60)) : String(v).replace(':', 'h')) : String(v).replace('.', ',') + ' ' + unit(u);
   const todayK = iso(new Date());
   const up = (A.requests || []).filter(r => r.end >= todayK);
   box.innerHTML = `<div class="chips"><b style="margin-right:6px">🌴 Compteurs ADP</b>` +
-    ((A.balances || []).map(b => `<div class="chip"><b>${esc(fmt(b.value, b.unit))}</b><small>${esc(b.name)}${b.asof ? ' · au ' + b.asof.split('-').reverse().join('/') : ''}</small></div>`).join('') || '<span class="muted">Pas encore relevé</span>') +
+    ((A.balances || []).map(b => `<div class="chip"><b>${esc(fmt(b.value, b.unit))}</b><small>${esc(b.name)}${b.asof ? ' · au ' + b.asof.split('-').reverse().join('/') : ''}${b.taken != null && b.earned != null ? ` · ${String(b.taken).replace('.',',')} pris / ${String(b.earned).replace('.',',')}` : ''}</small></div>`).join('') || '<span class="muted">Pas encore relevé</span>') +
     `<button class="btn" style="margin-left:auto" onclick="refreshAdp(this)">⟳ ADP</button></div>` +
     `<div class="leave">${up.length ? '<b>Congés à venir :</b> ' + up.map(r => `<span>${esc(r.kind || 'Congé')} ${esc(r.start.split('-').reverse().slice(0,2).join('/'))}${r.end !== r.start ? ' → ' + esc(r.end.split('-').reverse().slice(0,2).join('/')) : ''} <span class="muted">(${esc(r.status || '?')})</span></span>`).join('') : '<span class="muted">Aucun congé posé à venir.</span>'}</div>` +
     (A.error ? `<div class="err" style="margin-top:8px">ADP : ${esc(A.error)}</div>` : '') +
@@ -231,7 +231,7 @@ function render(){
   document.getElementById('mWeek').classList.toggle('on', mode === 'week');
   const H = (H1-H0)*60*PX;
   let html = `<div class="cal" style="grid-template-columns:44px repeat(${days.length},1fr)"><div class="hd"></div>`;
-  html += days.map(d => { const dd = dayData(iso(d)); return `<div class="hd ${iso(d)===todayK?'today':''}">${JOURS[d.getDay()]} ${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}<small>${dd.slots.length ? esc(dd.sum)+' · '+hm(dd.minutes) : 'repos'}</small>${(() => { const l = leaveOn(iso(d)); return l ? `<span class="cg">🌴 ${esc(l.kind || 'Congé')}</span>` : ''; })()}${(() => { const e = expectedSum(iso(d)); return e && dd.slots.length && e !== dd.sum ? `<span class="mm" title="Horaires attendus dans ADP">⚠ ADP : ${esc(e)}</span>` : ''; })()}</div>`; }).join('');
+  html += days.map(d => { const dd = dayData(iso(d)); return `<div class="hd ${iso(d)===todayK?'today':''}">${JOURS[d.getDay()]} ${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}<small>${dd.slots.length ? esc(dd.sum)+' · '+hm(dd.minutes) : 'repos'}</small>${(() => { const l = leaveOn(iso(d)); return l ? `<span class="cg">🌴 ${esc(l.kind || 'Congé')}</span>` : ''; })()}${(() => { const e = punches(iso(d)); return e ? `<span class="mm" style="color:#1565c0" title="Pointages ADP">🕘 ${esc(e)}</span>` : ''; })()}</div>`; }).join('');
   html += `<div class="gut" style="height:${H}px">${[...Array(H1-H0)].map((_,i) => `<div style="top:${i*60*PX}px">${String(H0+i).padStart(2,'0')} h</div>`).join('')}</div>`;
   let total = 0;
   for (const d of days){

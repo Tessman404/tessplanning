@@ -159,27 +159,32 @@ def _txt(v):
 
 
 def parse_balances(raw):
+    """Un solde par compteur : CP en cours, CP écoulés, R.C.E., congés d'ancienneté…"""
     out = []
     for o in _walk(raw):
-        if not isinstance(o, dict):
+        if not isinstance(o, dict) or not isinstance(o.get("policyBalances"), list):
             continue
-        name = _txt(o.get("timeOffPolicyCode") or o.get("policyCode") or o.get("balanceTypeCode") or o.get("nameCode"))
-        q = o.get("totalQuantity") or o.get("balanceQuantity") or o.get("quantity")
-        if isinstance(o.get("timeOffBalances"), list) or not name or q is None:
-            continue
-        if isinstance(q, dict):
-            val, unit = q.get("quantityValue"), _txt(q.get("unitCode") or q.get("unitTimeCode"))
-        else:
-            val, unit = q, ""
-        asof = o.get("asOfDate") or (o.get("balancePeriod") or {}).get("endDate") or ""
-        out.append({"name": name, "value": val, "unit": unit, "asof": str(asof)[:10]})
-    seen, res = set(), []
-    for x in out:
-        k = (x["name"], str(x["value"]), x["asof"])
-        if k not in seen:
-            seen.add(k)
-            res.append(x)
-    return res
+        name = _txt(o.get("timeOffPolicyCode")).strip()
+        item = {"name": name, "value": None, "unit": "", "earned": None, "taken": None}
+        for pb in o["policyBalances"]:
+            kind = ((pb.get("balanceTypeCode") or {}).get("codeValue") or "").lower()
+            q, t = pb.get("totalQuantity"), pb.get("totalTime")
+            if isinstance(q, dict):
+                val, unit = q.get("quantityValue"), _txt(q.get("unitTimeCode"))
+            elif isinstance(t, dict):
+                val, unit = t.get("timeValue"), _txt(t.get("nameCode"))
+            else:
+                continue
+            if kind == "available" or item["value"] is None and kind not in ("earned", "taken"):
+                item["value"], item["unit"] = val, unit
+            elif kind in ("earned", "taken"):
+                item[kind] = val
+        m = re.search(r"\((\d\d)/(\d\d)/(\d{4})\)", name)
+        item["asof"] = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else ""
+        item["name"] = re.sub(r"\s*\(\d\d/\d\d/\d{4}\)\s*", "", name)
+        if item["value"] is not None:
+            out.append(item)
+    return out
 
 
 def parse_requests(raw):
@@ -207,24 +212,21 @@ def parse_requests(raw):
 
 
 def parse_timecards(raws):
-    """Horaires attendus par jour : {"2026-12-10": ["11:00-13:00", "14:00-19:00"]}."""
+    """Pointages réels par jour (présence générée par le web) : {"2026-12-08": ["09:27", "13:03", "13:59"]}."""
     days = {}
     for raw in raws:
-        for o in _walk(raw):
-            if not isinstance(o, dict) or not o.get("entryDate"):
-                continue
-            k = str(o["entryDate"])[:10]
-            sl = days.setdefault(k, [])
-            for s in _walk(o):
-                if not isinstance(s, dict):
+        for tc in (raw or {}).get("timeCards", []) or []:
+            for de in tc.get("dayEntries", []) or []:
+                k = str(de.get("entryDate") or "")[:10]
+                if not k:
                     continue
-                st = s.get("startDateTime") or s.get("startTime")
-                en = s.get("endDateTime") or s.get("endTime")
-                if st and en:
-                    a, z = str(st)[11:16] or str(st)[:5], str(en)[11:16] or str(en)[:5]
-                    if re.match(r"\d\d:\d\d", a) and f"{a}-{z}" not in sl:
-                        sl.append(f"{a}-{z}")
-            sl.sort()
+                pts = []
+                for te in de.get("timeEntries", []) or []:
+                    a = str((te.get("startPeriod") or {}).get("startDateTime") or "")[11:16]
+                    z = str((te.get("endPeriod") or {}).get("endDateTime") or "")[11:16]
+                    if a:
+                        pts.append(a + ("-" + z if z else ""))
+                days[k] = sorted(set(pts))
     return days
 
 
