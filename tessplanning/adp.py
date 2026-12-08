@@ -78,7 +78,11 @@ def fetch(user, password, weeks_ahead=4):
         raise RuntimeError("Identifiant ou mot de passe ADP manquant dans les réglages")
     from playwright.sync_api import sync_playwright
     got = {"balances": None, "requests": None, "timecards": []}
-    worker = {"id": None}
+    wid_file = os.path.join(DATA, "adp_worker.txt")
+    try:
+        worker = {"id": open(wid_file).read().strip() or None}
+    except OSError:
+        worker = {"id": None}
 
     def on_response(r):
         u = r.url
@@ -104,9 +108,21 @@ def fetch(user, password, weeks_ahead=4):
         page.on("response", on_response)
         try:
             _login(page, user, password)
-            page.wait_for_timeout(4000)
+            for _ in range(3):           # attendre que la page Temps ait interrogé l'API
+                if got["balances"] is not None and worker["id"]:
+                    break
+                try:
+                    page.wait_for_response(lambda r: "time-off-balances" in r.url, timeout=20000)
+                except Exception:
+                    page.goto(BASE + "/static/redbox/time/balances", wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(1500)
             if not worker["id"]:
                 raise RuntimeError("Identifiant salarié ADP introuvable")
+            try:
+                with open(wid_file, "w") as f:
+                    f.write(worker["id"])
+            except OSError:
+                pass
             # tous les congés et absences posés (sans le filtre « 30 prochains jours » de la page)
             t0 = dt.date.today()
             flt = f"datePeriod/startDate ge '{(t0 - dt.timedelta(days=365)).isoformat()}' and datePeriod/endDate le '{(t0 + dt.timedelta(days=400)).isoformat()}'"
