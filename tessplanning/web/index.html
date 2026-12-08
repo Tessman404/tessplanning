@@ -395,6 +395,15 @@ async function refresh(){
 }
 load();
 setInterval(() => V && render(), 60000);
+// mise à jour automatique : dès qu'un relevé apporte du nouveau, l'écran se rafraîchit tout seul
+const stamp = x => JSON.stringify([x.last_ok, x.last_check, x.history.length, x.adp && x.adp.last_ok, x.today, x.tomorrow]);
+setInterval(async () => {
+  try {
+    const n = await (await fetch('api/view', {cache: 'no-store'})).json();
+    if (V && V.page_version && n.page_version !== V.page_version) return location.reload();   // nouvelle version de l'appli
+    if (!V || stamp(n) !== stamp(V)) load();
+  } catch (e) {}
+}, 30000);
 </script>
 </body>
 </html>

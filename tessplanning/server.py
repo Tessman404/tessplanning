@@ -576,6 +576,7 @@ def view():
                         for h in sorted(d["history"], key=lambda h: (h.get("seen", ""), [-ord(c) for c in h["day"]]), reverse=True)[:100]],
             "last_check": d["last_check"], "last_ok": d["last_ok"], "last_error": d["last_error"],
             "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD),
+            "page_version": int(os.path.getmtime(os.path.join(BASE, "web", "index.html"))),
             "adp": dict(d["adp"], configured=bool(ADP_USER and ADP_PASSWORD))}
 
 
