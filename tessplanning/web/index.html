@@ -4,69 +4,193 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Tessplanning</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/css/materialdesignicons.min.css">
 <style>
-body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0d0a17;color:#ede9fe}
-.wrap{max-width:1000px;margin:0 auto;padding:16px}
-h1{font-size:1.45rem;margin:0 0 12px}h1 span{color:#c4b5fd}
-h2{font-size:1.05rem;margin:22px 0 10px;color:#c4b5fd}
-.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
-button{border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:9px 14px;font-weight:600;cursor:pointer;background:rgba(255,255,255,.07);color:#ede9fe}
-.muted{color:#a5a0bd;font-size:.86rem}
-.err{background:#7f1d1d55;border:1px solid #f8717155;color:#fecaca;border-radius:12px;padding:10px 12px;margin-bottom:12px}
-.next{background:linear-gradient(135deg,rgba(168,85,247,.45),rgba(236,72,153,.28));border-radius:16px;padding:14px 16px;font-size:1.05rem}
-.next b{font-size:1.3rem}
-.week{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:12px;margin-bottom:12px}
-.wh{display:flex;justify-content:space-between;margin-bottom:8px;font-weight:700}
-.days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
-.day{background:rgba(255,255,255,.04);border-radius:12px;padding:8px;min-height:64px;font-size:.8rem}
-.day.today{outline:2px solid #a855f7}
-.day .d{font-weight:700;font-size:.82rem}.day .s{color:#c4b5fd;font-weight:700;margin:3px 0}
-.day .sl{color:#a5a0bd;line-height:1.35}
-.day.off .s{color:#6b6685}
-.hist{background:rgba(255,255,255,.05);border-radius:12px;padding:10px 12px;margin-bottom:8px}
-.hist .t{font-weight:700}.hist .a{color:#86efac}.hist .b{color:#fca5a5;text-decoration:line-through}
-@media(max-width:700px){.days{grid-template-columns:1fr}.day{min-height:0;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.day .sl{width:100%}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#ede9fe;min-height:100vh;
+  background:radial-gradient(1100px 620px at 8% -8%,rgba(139,92,246,.35),transparent 60%),radial-gradient(900px 520px at 105% 8%,rgba(236,72,153,.22),transparent 60%),linear-gradient(160deg,#0d0a17 0%,#160f26 55%,#0b0814 100%) fixed}
+.wrap{max-width:1500px;margin:0 auto;padding:12px}
+/* barre des onglets, identique au tableau de bord */
+.nav{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:8px;margin-bottom:14px}
+.nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:50px;border-radius:14px;
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);color:#ede9fe;text-decoration:none;font-size:10.5px;font-weight:500;white-space:nowrap;cursor:pointer}
+.nav a i{font-size:18px;color:#c4b5fd;line-height:1}
+.nav a.on{background:linear-gradient(135deg,rgba(168,85,247,.55),rgba(236,72,153,.35));border-color:rgba(255,255,255,.25);font-weight:700}
+.nav a.on i{color:#fff}
+.nav.wide a{flex-direction:row;gap:6px;height:42px;font-size:13px}.nav.wide a i{font-size:20px}
+/* barre d'outils façon Flexiplanning */
+.card{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:10px}
+.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.tools h2{flex:1;text-align:center;margin:0;font-size:1.25rem;font-weight:600;min-width:200px}
+.btn{border:0;border-radius:6px;padding:7px 11px;font-weight:600;cursor:pointer;background:#111;color:#f5a623;font-size:.85rem}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.on{background:#f5a623;color:#111}
+.grp{display:flex}.grp .btn{border-radius:0}.grp .btn:first-child{border-radius:6px 0 0 6px}.grp .btn:last-child{border-radius:0 6px 6px 0}
+.muted{color:#a5a0bd;font-size:.82rem}
+.err{background:#7f1d1d55;border:1px solid #f8717155;color:#fecaca;border-radius:12px;padding:9px 12px;margin-bottom:10px}
+/* grille horaire */
+.cal{display:grid;background:#fff;color:#222;border-radius:10px;overflow:hidden;font-size:12px}
+.cal .hd{background:#fff;border-bottom:1px solid #ddd;border-left:1px solid #eee;text-align:center;padding:7px 2px;font-weight:700}
+.cal .hd.today{background:#fff8e1}
+.cal .gut{border-right:1px solid #ddd;position:relative}
+.cal .gut div{position:absolute;right:6px;transform:translateY(-6px);color:#555;font-size:11px}
+.cal .col{position:relative;border-left:1px solid #eee}
+.cal .col.off{background:repeating-linear-gradient(0deg,#f4f4f4,#f4f4f4 1px,#fafafa 1px,#fafafa 100%)}
+.cal .col.today{background:#fffdf3}
+.line{position:absolute;left:0;right:0;border-top:1px solid #eee}
+.line.half{border-top:1px dashed #f3f3f3}
+.now{position:absolute;left:0;right:0;border-top:2px solid #e53935;z-index:5}
+.ev{position:absolute;border-radius:3px;padding:2px 4px;overflow:hidden;line-height:1.25;border:1px solid rgba(0,0,0,.08);z-index:2}
+.ev .t{font-size:10.5px;opacity:.9}.ev .l{font-weight:500;font-size:11.5px}
+h3{font-size:1rem;margin:18px 0 8px;color:#c4b5fd}
+.hist{background:rgba(255,255,255,.05);border-radius:12px;padding:9px 12px;margin-bottom:7px;font-size:.9rem}
+.hist .a{color:#86efac}.hist .b{color:#fca5a5;text-decoration:line-through}
+.sum{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 0}
+.sum span{background:rgba(255,255,255,.06);border-radius:999px;padding:4px 11px;font-size:.82rem}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>📅 Tess<span>planning</span></h1>
-  <div class="bar"><button id="r" onclick="refresh()">Relever maintenant</button><span class="muted" id="info"></span></div>
+  <div class="nav" id="nav"></div>
   <div id="err"></div>
-  <div id="next"></div>
-  <h2>Historique des changements</h2>
+  <div class="card">
+    <div class="tools">
+      <button class="btn" id="today" onclick="goToday()">Aujourd'hui</button>
+      <div class="grp"><button class="btn" onclick="move(-1)">‹</button><button class="btn" onclick="move(1)">›</button></div>
+      <h2 id="title"></h2>
+      <div class="grp"><button class="btn" id="mDay" onclick="setMode('day')">Jour</button><button class="btn" id="mWeek" onclick="setMode('week')">Semaine</button></div>
+      <button class="btn" id="r" onclick="refresh()" title="Relever maintenant">⟳</button>
+    </div>
+    <div id="cal"></div>
+    <div class="sum" id="sum"></div>
+  </div>
+  <div class="muted" id="info" style="margin-top:8px"></div>
+  <h3>Historique des changements</h3>
   <div id="hist"></div>
-  <h2>Semaines</h2>
-  <div id="weeks"></div>
 </div>
 <script>
-const h = m => Math.floor(m/60) + 'h' + String(m%60).padStart(2,'0');
+// ---------- barre d'onglets : renvoie vers le tableau de bord d'où l'on vient
+const T = (() => { try { return window.top; } catch (e) { return window; } })();
+let dash = 'apercu-v2';
+try { dash = T.sessionStorage.getItem('tess_dash') || dash; } catch (e) {}
+const cuisine = dash === 'cuisine-24';
+const NAV = [
+  ['Accueil','mdi-home',cuisine?'cuisine':'accueil'],['Plan','mdi-floor-plan','plan'],['Chauffage','mdi-fire','poele'],
+  ['Énergie','mdi-solar-power-variant','energie'],['Robot','mdi-robot-vacuum','robot'],['Caméras','mdi-cctv','cameras'],
+  ['Volets','mdi-window-shutter','volets'],['Lumières','mdi-lightbulb-group','lumieres'],['Musique','mdi-music','musique'],
+  [cuisine?'Imprimante 3D':'Impr. 3D','mdi-printer-3d','imprimante'],['Planning','mdi-calendar-clock',null],
+  [cuisine?'Automatisations':'Automat.','mdi-robot-outline','automatisations']];
+function go(path){
+  try { T.history.pushState(null, '', path); T.dispatchEvent(new CustomEvent('location-changed', {detail:{replace:false}})); }
+  catch (e) { T.location.href = path; }
+}
+(function(){
+  const n = document.getElementById('nav');
+  const narrow = dash === 'apercu-iphone' || innerWidth < 700;
+  n.style.setProperty('--n', narrow ? 6 : NAV.length);
+  if (cuisine) n.classList.add('wide');
+  n.innerHTML = NAV.map(([lab,ic,p]) => `<a class="${p?'':'on'}" ${p?`onclick="go('/${dash}/${p}')"`:''}><i class="mdi ${ic}"></i>${lab}</a>`).join('');
+})();
+
+// ---------- planning
+const H0 = 7, H1 = 22, PX = 0.8;            // 07 h → 22 h, 0,8 px par minute (48 px / heure)
+const FALLBACK = {'formation':'#7CF27C','nomadis':'#22A447','briefing':'#A9CFE0','pause':'#F21B1B','joker':'#FFFF33',
+  'divers':'#F5E6C8','file express':'#CFCF5E','rendez-vous':'#1565C0','rdv':'#1565C0','réunion':'#A21CAF','merci':'#A21CAF'};
+const JOURS = ['dim.','lun.','mar.','mer.','jeu.','ven.','sam.'];
+const MOIS = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'];
+let V = null, mode = innerWidth < 700 ? 'day' : 'week', cur = new Date(); cur.setHours(0,0,0,0);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const addD = (d,n) => { const x = new Date(d); x.setDate(x.getDate()+n); return x; };
+const monday = d => addD(d, -((d.getDay()+6)%7));
+const mins = t => +t.slice(0,2)*60 + +t.slice(3,5);
+const hm = m => Math.floor(m/60) + 'h' + String(m%60).padStart(2,'0');
 const fdt = s => s ? new Date(s).toLocaleString('fr-FR',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '—';
+function colorOf(label){
+  if (V && V.colors[label]) return V.colors[label];
+  const l = label.toLowerCase();
+  for (const k in FALLBACK) if (l.includes(k)) return FALLBACK[k];
+  return '#E0E0E0';
+}
+function ink(bg){
+  const m = bg.match(/^#?([0-9a-f]{6})$/i); if (!m) return '#111';
+  const n = parseInt(m[1],16), r = n>>16, g = (n>>8)&255, b = n&255;
+  return (0.299*r + 0.587*g + 0.114*b) > 150 ? '#111' : '#fff';
+}
+function dayData(k){
+  for (const w of V.weeks) for (const d of w.days) if (d.day === k) return d;
+  return {day:k, slots:[], minutes:0};
+}
+function slotsOf(d){
+  return d.slots.map(s => { const [t, ...rest] = s.split(' '); const [a,b] = t.split('-'); return {a:mins(a), b:mins(b||a), ta:a, tb:b, label:rest.join(' ')}; });
+}
+function lanes(evs){ // créneaux qui se chevauchent : côte à côte, comme sur le site
+  evs.sort((x,y) => x.a - y.a || y.b - x.b);
+  let group = [], end = -1;
+  const flush = () => { const cols = []; for (const e of group){ let i = cols.findIndex(c => c <= e.a); if (i < 0){ i = cols.length; cols.push(0); } cols[i] = e.b; e.lane = i; } group.forEach(e => e.n = cols.length); };
+  for (const e of evs){ if (e.a >= end && group.length){ flush(); group = []; } group.push(e); end = Math.max(end, e.b); }
+  if (group.length) flush();
+  return evs;
+}
+function render(){
+  const days = mode === 'week' ? [...Array(7)].map((_,i) => addD(monday(cur), i)) : [cur];
+  const a = days[0], b = days[days.length-1];
+  document.getElementById('title').textContent = mode === 'week'
+    ? `${JOURS[a.getDay()].replace('.','')} ${a.getDate()}${a.getMonth()!==b.getMonth()?' '+MOIS[a.getMonth()]:''} – ${JOURS[b.getDay()].replace('.','')} ${b.getDate()} ${MOIS[b.getMonth()]} ${b.getFullYear()}`
+    : `${['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'][a.getDay()]} ${a.getDate()} ${MOIS[a.getMonth()]} ${a.getFullYear()}`;
+  const todayK = iso(new Date());
+  document.getElementById('today').disabled = days.some(d => iso(d) === todayK);
+  document.getElementById('mDay').classList.toggle('on', mode === 'day');
+  document.getElementById('mWeek').classList.toggle('on', mode === 'week');
+  const H = (H1-H0)*60*PX;
+  let html = `<div class="cal" style="grid-template-columns:44px repeat(${days.length},1fr)"><div class="hd"></div>`;
+  html += days.map(d => `<div class="hd ${iso(d)===todayK?'today':''}">${JOURS[d.getDay()]} ${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}</div>`).join('');
+  html += `<div class="gut" style="height:${H}px">${[...Array(H1-H0)].map((_,i) => `<div style="top:${i*60*PX}px">${String(H0+i).padStart(2,'0')} h</div>`).join('')}</div>`;
+  let total = 0;
+  for (const d of days){
+    const k = iso(d), dd = dayData(k), evs = lanes(slotsOf(dd));
+    total += dd.minutes || 0;
+    html += `<div class="col ${evs.length?'':'off'} ${k===todayK?'today':''}" style="height:${H}px">`;
+    for (let i = 0; i < H1-H0; i++) html += `<div class="line" style="top:${i*60*PX}px"></div><div class="line half" style="top:${(i*60+30)*PX}px"></div>`;
+    for (const e of evs){
+      const top = Math.max(0,(e.a-H0*60)*PX), h = Math.max(14,(e.b-e.a)*PX-1), bg = colorOf(e.label), w = 100/e.n;
+      const short = h < 26;
+      html += `<div class="ev" style="top:${top}px;height:${h}px;left:calc(${e.lane*w}% + 1px);width:calc(${w}% - 2px);background:${bg};color:${ink(bg)}" title="${esc(e.ta+' - '+e.tb+' '+e.label)}">
+        ${short ? `<div class="t">${esc(e.ta)} - ${esc(e.tb)} · ${esc(e.label)}</div>` : `<div class="t">${esc(e.ta)} - ${esc(e.tb)}</div><div class="l">${esc(e.label)}</div>`}</div>`;
+    }
+    if (k === todayK){ const n = new Date(), m = n.getHours()*60+n.getMinutes(); if (m > H0*60 && m < H1*60) html += `<div class="now" style="top:${(m-H0*60)*PX}px"></div>`; }
+    html += `</div>`;
+  }
+  html += `</div>`;
+  document.getElementById('cal').innerHTML = html;
+  const known = days.some(d => V.weeks.some(w => w.days.some(x => x.day === iso(d) && w.known)));
+  document.getElementById('sum').innerHTML = known
+    ? `<span>Heures travaillées : <b>${hm(total)}</b></span>` + (V.next ? `<span>Prochain jour : <b>${esc(V.next.label)} · ${esc(V.next.sum)}</b></span>` : '')
+    : `<span>Pas encore relevé pour cette période</span>`;
+}
+function move(n){ cur = addD(cur, mode === 'week' ? 7*n : n); render(); }
+function goToday(){ cur = new Date(); cur.setHours(0,0,0,0); render(); }
+function setMode(m){ mode = m; render(); }
 async function load(){
-  const v = await (await fetch('api/view')).json();
-  document.getElementById('info').textContent = `Dernier relevé : ${fdt(v.last_ok)} · relevé auto chaque jour à ${v.check_time}`;
-  document.getElementById('err').innerHTML = !v.configured
-    ? '<div class="err">Renseigne ton e-mail et ton mot de passe Flexiplanning dans les réglages de l’appli (onglet Configuration).</div>'
-    : v.last_error ? `<div class="err">Dernier essai (${fdt(v.last_check)}) : ${esc(v.last_error)}</div>` : '';
-  document.getElementById('next').innerHTML = v.next ? `<div class="next">Prochain jour travaillé : <b>${esc(v.next.label)} · ${esc(v.next.sum)}</b></div>` : '';
-  document.getElementById('hist').innerHTML = v.history.length ? v.history.map(c => `
-    <div class="hist"><div class="t">${esc(c.label)} <span class="muted">— vu le ${fdt(c.seen)}</span></div>
-    <div><span class="b">${esc(c.before_sum)}</span> → <span class="a">${esc(c.after_sum)}</span></div>
+  V = await (await fetch('api/view')).json();
+  document.getElementById('info').textContent = `Dernier relevé : ${fdt(V.last_ok)} · relevé automatique chaque jour à ${V.check_time}`;
+  document.getElementById('err').innerHTML = !V.configured
+    ? '<div class="err">Renseigne ton e-mail et ton mot de passe Flexiplanning dans les réglages de l’appli.</div>'
+    : V.last_error ? `<div class="err">Dernier essai (${fdt(V.last_check)}) : ${esc(V.last_error)}</div>` : '';
+  document.getElementById('hist').innerHTML = V.history.length ? V.history.map(c => `
+    <div class="hist"><b>${esc(c.label)}</b> <span class="muted">— vu le ${fdt(c.seen)}</span><br>
+    <span class="b">${esc(c.before_sum)}</span> → <span class="a">${esc(c.after_sum)}</span>
     <div class="muted">Avant : ${esc(c.before.join(' · ') || 'repos')}<br>Après : ${esc(c.after.join(' · ') || 'repos')}</div></div>`).join('')
     : '<div class="muted">Aucun changement détecté pour l’instant.</div>';
-  document.getElementById('weeks').innerHTML = v.weeks.filter(w => w.known).map(w => `
-    <div class="week"><div class="wh"><span>Semaine du ${new Date(w.monday).toLocaleDateString('fr-FR',{day:'2-digit',month:'long'})}</span><span>${h(w.minutes)}</span></div>
-    <div class="days">${w.days.map(d => `<div class="day ${d.today?'today':''} ${d.slots.length?'':'off'}">
-      <div class="d">${esc(d.label)}</div><div class="s">${esc(d.sum)}${d.minutes?` <span class="muted">(${h(d.minutes)})</span>`:''}</div>
-      <div class="sl">${d.slots.map(esc).join('<br>')}</div></div>`).join('')}</div></div>`).join('') || '<div class="muted">Pas encore de relevé.</div>';
+  render();
 }
 async function refresh(){
-  const b = document.getElementById('r'); b.disabled = true; b.textContent = 'Relevé en cours…';
+  const b = document.getElementById('r'); b.disabled = true; b.textContent = '…';
   try { const r = await (await fetch('api/refresh', {method:'POST'})).json(); if (!r.ok) alert(r.error); } catch(e) { alert(e); }
-  b.disabled = false; b.textContent = 'Relever maintenant'; load();
+  b.disabled = false; b.textContent = '⟳'; load();
 }
 load();
+setInterval(() => V && render(), 60000);
 </script>
 </body>
 </html>

@@ -74,6 +74,7 @@ def load():
     d.setdefault("last_ok", "")
     d.setdefault("last_error", "")
     d.setdefault("endpoint", None)  # comment le site donne ses créneaux, trouvé au premier relevé
+    d.setdefault("colors", {})      # couleur de chaque activité, comme sur le site
     return d
 
 
@@ -244,8 +245,14 @@ def parse_events(txt):
         label = x.get("title") or x.get("Title") or x.get("libelle") or x.get("Libelle") or x.get("description") or ""
         label = re.sub(r"<[^>]+>", " ", htmlmod.unescape(str(label)))
         label = re.sub(r"^\s*\d{1,2}[:h]\d{2}\s*-\s*\d{1,2}[:h]\d{2}\s*-?\s*", "", label)
+        color = ""
+        for k in ("backgroundColor", "BackgroundColor", "color", "Color", "couleur", "Couleur", "borderColor"):
+            if isinstance(x.get(k), str) and x.get(k).strip():
+                color = x[k].strip()
+                break
         out.append({"date": a.date().isoformat(), "start": a.strftime("%H:%M"),
-                    "end": b.strftime("%H:%M") if b else "", "label": re.sub(r"\s+", " ", label).strip()})
+                    "end": b.strftime("%H:%M") if b else "", "label": re.sub(r"\s+", " ", label).strip(),
+                    "color": color})
     return out
 
 
@@ -346,6 +353,9 @@ def _run_check(reason):
     with LOCK:
         d = load()
         d["endpoint"] = ep
+        for ev in events:
+            if ev.get("color") and ev["label"]:
+                d["colors"][ev["label"]] = ev["color"]
         cur = start
         while cur < end:
             k = cur.isoformat()
@@ -399,7 +409,7 @@ def view():
                       "known": any(x["day"] in d["days"] for x in days)})
     nxt = next(({"day": k, "label": day_label(k), "sum": summary(v)} for k, v in sorted(d["days"].items())
                 if k >= today.isoformat() and v and (k > today.isoformat() or summary(v).split("–")[-1] > now().strftime("%H:%M"))), None)
-    return {"weeks": weeks, "next": nxt, "history": [dict(h, label=day_label(h["day"])) for h in d["history"][:100]],
+    return {"weeks": weeks, "next": nxt, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"])) for h in d["history"][:100]],
             "last_check": d["last_check"], "last_ok": d["last_ok"], "last_error": d["last_error"],
             "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD)}
 
