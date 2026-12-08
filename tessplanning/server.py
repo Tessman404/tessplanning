@@ -378,6 +378,100 @@ def _run_check(reason, start=None, end=None):
     return {"ok": True, "changes": len(changes), "slots": len(events)}
 
 
+# ---------------------------------------------------------------- planning équipe (consultation, en direct, rien n'est gardé)
+TEAM_CACHE = {}
+
+
+def _json(txt):
+    try:
+        return json.loads(txt)
+    except ValueError:
+        return None
+
+
+def _list(data):
+    if isinstance(data, dict):
+        data = next((v for v in data.values() if isinstance(v, list)), None)
+    return data if isinstance(data, list) else None
+
+
+def team_day(day):
+    """Planning de l'équipe pour un jour : collaborateurs + créneaux, lus en direct sur la page Consultation."""
+    k = day.isoformat()
+    hit = TEAM_CACHE.get(k)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    site = Site()
+    site.login()
+    _, page = site.req("/Home/Consultation")
+    # magasin sélectionné (liste déroulante idMag)
+    mags = re.findall(r"<option[^>]*value=[\"']([^\"']+)[\"'][^>]*>([^<]*)</option>", page, re.I)
+    sel = re.search(r"<option[^>]*value=[\"']([^\"']+)[\"'][^>]*selected", page, re.I)
+    hidden = re.search(r"id=[\"']idMag[\"'][^>]*value=[\"']([^\"']*)", page, re.I) or \
+        re.search(r"value=[\"']([^\"']*)[\"'][^>]*id=[\"']idMag[\"']", page, re.I)
+    mag = (sel.group(1) if sel else "") or (hidden.group(1) if hidden else "") or (mags[0][0] if mags else "")
+    with LOCK:
+        known = load().get("team_ep")
+    s, e = day.isoformat(), (day + dt.timedelta(days=1)).isoformat()
+    tries = [known] if known else []
+    for keys in (("start", "end", "idMag"), ("start", "end", "mag"), ("start", "end", "id"), ("dateDebut", "dateFin", "idMag")):
+        for fmt in ("d", "dt", "tz"):
+            tries.append({"keys": keys, "fmt": fmt})
+    hx = {"X-Requested-With": "XMLHttpRequest"}
+
+    def vals(fmt):
+        if fmt == "dt":
+            return s + "T00:00:00", e + "T00:00:00"
+        if fmt == "tz":
+            return s + "T00:00:00" + TZ(), e + "T00:00:00" + TZ()
+        return s, e
+
+    for t in tries:
+        a, b = vals(t["fmt"])
+        params = {t["keys"][0]: a, t["keys"][1]: b, t["keys"][2]: mag}
+        try:
+            _, ev_txt = site.req("/Home/GetEventsMag", data=params, headers=hx)
+            _, rs_txt = site.req("/Home/GetRessources", data=params, headers=hx)
+        except Exception:
+            continue
+        evs, rss = _list(_json(ev_txt)), _list(_json(rs_txt))
+        if evs is None or rss is None or not rss:
+            continue
+        resources = []
+        for r in rss:
+            if isinstance(r, dict):
+                rid = r.get("id") or r.get("Id") or r.get("resourceId")
+                title = r.get("title") or r.get("Title") or r.get("nom") or r.get("Nom") or str(rid)
+                resources.append({"id": str(rid), "title": re.sub(r"\s+", " ", htmlmod.unescape(str(title))).strip(),
+                                  "group": str(r.get("groupId") or r.get("parentId") or "")})
+        events = []
+        for x in evs:
+            if not isinstance(x, dict):
+                continue
+            st, en = to_dt(x.get("start") or x.get("Start") or ""), to_dt(x.get("end") or x.get("End") or "")
+            if not st:
+                continue
+            rid = x.get("resourceId") or x.get("ResourceId") or (x.get("resourceIds") or [None])[0]
+            lab = re.sub(r"<[^>]+>", " ", htmlmod.unescape(str(x.get("title") or x.get("Title") or "")))
+            col = next((x[c] for c in ("backgroundColor", "color", "Color", "borderColor") if isinstance(x.get(c), str) and x[c]), "")
+            events.append({"resourceId": str(rid), "start": st.strftime("%H:%M"), "end": en.strftime("%H:%M") if en else "",
+                           "label": re.sub(r"\s+", " ", lab).strip(), "color": col})
+        out = {"ok": True, "day": k, "mag": next((n.strip() for v, n in mags if v == mag), ""), "resources": resources, "events": events}
+        if t != known:
+            log("Planning équipe trouvé via", t)
+            with LOCK:
+                d = load()
+                d["team_ep"] = t
+                save(d)
+        TEAM_CACHE.clear() if len(TEAM_CACHE) > 30 else None
+        TEAM_CACHE[k] = (time.time(), out)
+        return out
+    for name in ("GetEventsMag", "GetRessources"):
+        i = page.find(name)
+        log("équipe, piste", name, ":", re.sub(r"\s+", " ", page[max(0, i - 250): i + 250]) if i >= 0 else "absent de la page")
+    raise RuntimeError("Planning équipe illisible pour l'instant (voir le journal de l'appli)")
+
+
 def notify(changes):
     if not NOTIFY or not HA_TOKEN:
         return
@@ -480,6 +574,18 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path.rstrip("/")
         if p == "/api/refresh":
             return self._send(200, run_check("manuel"))
+        if p == "/api/team":
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}") if n < 10000 else {}
+                day = dt.date.fromisoformat(str(body.get("day")))
+            except (ValueError, TypeError):
+                return self._send(400, {"ok": False, "error": "Date invalide"})
+            try:
+                return self._send(200, team_day(day))
+            except Exception as e:
+                log("Équipe :", e)
+                return self._send(200, {"ok": False, "error": str(e)})
         if p == "/api/week":
             # semaine demandée depuis le calendrier (ex. dans 2 mois) : relevée en direct sur le site
             n = int(self.headers.get("Content-Length") or 0)

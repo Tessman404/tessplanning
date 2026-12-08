@@ -57,6 +57,17 @@ body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#e
 .weeks span{background:rgba(255,255,255,.06);border-radius:10px;padding:6px 11px;font-size:.84rem;cursor:pointer}
 .weeks span.on{background:rgba(168,85,247,.35)}
 @media(max-width:700px){.days{grid-template-columns:1fr}}
+.tl{background:#fff;color:#222;border-radius:10px;overflow-x:auto;font-size:12px}
+.tl table{border-collapse:collapse;width:100%;min-width:900px;table-layout:fixed}
+.tl th,.tl td{border-bottom:1px solid #e6e6e6;padding:0}
+.tl th{font-weight:700;text-align:left;padding:6px 4px;background:#fafafa}
+.tl td.n{width:170px;padding:6px 8px;font-weight:600;border-right:1px solid #ddd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tl tr.me td.n{background:#fff3c4}
+.tl tr.grp td{background:#f1f1f1;font-weight:700;padding:5px 8px}
+.tl .row{position:relative}
+.tl .hl{position:absolute;top:0;bottom:0;border-left:1px solid #f0f0f0}
+.tl .b{position:absolute;height:20px;border-radius:3px;padding:2px 3px;font-size:10.5px;overflow:hidden;white-space:nowrap;border:1px solid rgba(0,0,0,.08)}
+.tl .nowv{position:absolute;top:0;bottom:0;border-left:2px solid #e53935;z-index:3}
 h3{font-size:1rem;margin:18px 0 8px;color:#c4b5fd}
 .hist{background:rgba(255,255,255,.05);border-radius:12px;padding:9px 12px;margin-bottom:7px;font-size:.9rem}
 .hist .a{color:#86efac}.hist .b{color:#fca5a5;text-decoration:line-through}
@@ -71,10 +82,12 @@ h3{font-size:1rem;margin:18px 0 8px;color:#c4b5fd}
   <div class="jj" id="jj"></div>
   <div class="card">
     <div class="tools">
+      <div class="grp"><button class="btn" id="vPerso" onclick="setView('perso')">Personnel</button><button class="btn" id="vTeam" onclick="setView('team')">Équipe</button></div>
       <button class="btn" id="today" onclick="goToday()">Aujourd'hui</button>
       <div class="grp"><button class="btn" onclick="move(-1)">‹</button><button class="btn" onclick="move(1)">›</button></div>
       <h2 id="title"></h2>
-      <div class="grp"><button class="btn" id="mDay" onclick="setMode('day')">Jour</button><button class="btn" id="mWeek" onclick="setMode('week')">Semaine</button></div>
+      <label class="muted" id="absWrap" style="display:none;align-items:center;gap:5px"><input type="checkbox" id="abs" onchange="render()">Masquer les absents</label>
+      <div class="grp" id="modeGrp"><button class="btn" id="mDay" onclick="setMode('day')">Jour</button><button class="btn" id="mWeek" onclick="setMode('week')">Semaine</button></div>
       <label class="btn" title="Aller à une date" style="position:relative">📅<input type="date" id="pick" onchange="goDate(this.value)" style="position:absolute;inset:0;opacity:0;cursor:pointer"></label>
       <button class="btn" id="r" onclick="refresh()" title="Relever maintenant">⟳</button>
     </div>
@@ -166,6 +179,11 @@ function lanes(evs){ // créneaux qui se chevauchent : côte à côte, comme sur
   return evs;
 }
 function render(){
+  document.getElementById('vPerso').classList.toggle('on', view === 'perso');
+  document.getElementById('vTeam').classList.toggle('on', view === 'team');
+  document.getElementById('modeGrp').style.display = view === 'team' ? 'none' : 'flex';
+  document.getElementById('absWrap').style.display = view === 'team' ? 'flex' : 'none';
+  if (view === 'team') return renderTeam();
   const days = mode === 'week' ? [...Array(7)].map((_,i) => addD(monday(cur), i)) : [cur];
   const a = days[0], b = days[days.length-1];
   document.getElementById('title').textContent = mode === 'week'
@@ -212,7 +230,49 @@ function render(){
     ? `<span>${mode==='week'?'Total de la semaine':'Total du jour'} : <b>${hm(total)}</b></span>`
     : `<span>${loading ? '⏳ Relevé de cette période sur Flexiplanning…' : typeof asked[iso(monday(days[0]))] === 'string' ? esc(asked[iso(monday(days[0]))]) : 'Rien sur le planning pour cette période'}</span>`;
 }
-function move(n){ cur = addD(cur, mode === 'week' ? 7*n : n); render(); }
+let view = 'perso';             // par défaut : mon planning
+const team = {};                // jours d'équipe déjà chargés (en mémoire seulement)
+function setView(v){ view = v; render(); }
+async function loadTeam(k){
+  if (team[k]) return;
+  team[k] = {loading:true};
+  try { team[k] = await (await fetch('api/team', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({day:k})})).json(); }
+  catch (e) { team[k] = {ok:false, error:String(e)}; }
+  render();
+}
+function renderTeam(){
+  const k = iso(cur), todayK = iso(new Date());
+  document.getElementById('title').textContent = `${['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'][cur.getDay()]} ${cur.getDate()} ${MOIS[cur.getMonth()]} ${cur.getFullYear()}`;
+  document.getElementById('today').disabled = k === todayK;
+  document.getElementById('pick').value = k;
+  ['detail','sum'].forEach(id => document.getElementById(id).innerHTML = '');
+  const T = team[k];
+  if (!T){ loadTeam(k); }
+  if (!T || T.loading){ document.getElementById('cal').innerHTML = '<div class="muted" style="padding:20px">⏳ Chargement du planning équipe…</div>'; return; }
+  if (!T.ok){ document.getElementById('cal').innerHTML = `<div class="err">${esc(T.error || 'Planning équipe indisponible')}</div>`; return; }
+  const A = 7, B = 21, span = (B-A)*60, pct = m => ((m - A*60) / span * 100);
+  const hide = document.getElementById('abs').checked;
+  let html = `<div class="tl"><table><tr><th style="width:170px">${esc(T.mag || 'Collaborateurs')}</th><th>`;
+  html += `<div class="row" style="height:16px">${[...Array(B-A)].map((_,i) => `<span style="position:absolute;left:${i/(B-A)*100}%">${String(A+i).padStart(2,'0')} h</span>`).join('')}</div></th></tr>`;
+  for (const r of T.resources){
+    const evs = T.events.filter(e => e.resourceId === r.id).map(e => ({...e, a:mins(e.start), b:mins(e.end || e.start)}));
+    if (hide && !evs.length) continue;
+    lanes(evs);
+    const n = Math.max(1, ...evs.map(e => e.n || 1)), H = n*22 + 6;
+    const me = /tesson/i.test(r.title);
+    html += `<tr class="${me?'me':''}"><td class="n" title="${esc(r.title)}">${esc(r.title)}</td><td><div class="row" style="height:${H}px">`;
+    for (let i = 0; i < B-A; i++) html += `<div class="hl" style="left:${i/(B-A)*100}%"></div>`;
+    for (const e of evs){
+      const bg = e.color || colorOf(e.label);
+      html += `<div class="b" title="${esc(e.start+' - '+e.end+' '+e.label)}" style="left:${pct(e.a)}%;width:calc(${pct(e.b)-pct(e.a)}% - 1px);top:${3+e.lane*22}px;background:${bg};color:${ink(bg)}">${esc(e.label)}</div>`;
+    }
+    if (k === todayK){ const d = new Date(), m = d.getHours()*60+d.getMinutes(); if (m > A*60 && m < B*60) html += `<div class="nowv" style="left:${pct(m)}%"></div>`; }
+    html += `</div></td></tr>`;
+  }
+  html += `</table></div>`;
+  document.getElementById('cal').innerHTML = html;
+}
+function move(n){ cur = addD(cur, view === 'team' ? n : mode === 'week' ? 7*n : n); render(); }
 function goToday(){ cur = new Date(); cur.setHours(0,0,0,0); render(); }
 function setMode(m){ mode = m; render(); }
 async function load(){
