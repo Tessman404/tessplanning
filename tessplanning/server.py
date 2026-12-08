@@ -300,21 +300,22 @@ def worked_minutes(slots):
     return len(minutes)
 
 
-def run_check(reason="programmé"):
-    if not RUN_LOCK.acquire(blocking=False):
+def run_check(reason="programmé", start=None, end=None):
+    if not RUN_LOCK.acquire(timeout=90):
         return {"ok": False, "error": "Relevé déjà en cours"}
     try:
-        return _run_check(reason)
+        return _run_check(reason, start, end)
     finally:
         RUN_LOCK.release()
 
 
-def _run_check(reason):
+def _run_check(reason, start=None, end=None):
     with LOCK:
         d = load()
     today = dt.date.today()
-    start = today - dt.timedelta(days=today.weekday() + 7)          # lundi de la semaine dernière
-    end = today - dt.timedelta(days=today.weekday()) + dt.timedelta(weeks=WEEKS + 1)
+    if start is None:
+        start = today - dt.timedelta(days=today.weekday() + 7)      # lundi de la semaine dernière
+        end = today - dt.timedelta(days=today.weekday()) + dt.timedelta(weeks=WEEKS + 1)
     log(f"Relevé ({reason}) du {start} au {end}")
     try:
         site = Site()
@@ -348,7 +349,6 @@ def _run_check(reason):
         new.setdefault(ev["date"], []).append(f"{ev['start']}-{ev['end']} {ev['label']}".strip())
     for k in new:
         new[k] = sorted(set(new[k]))
-    first_run = not d["days"]
     changes = []
     with LOCK:
         d = load()
@@ -360,16 +360,17 @@ def _run_check(reason):
         while cur < end:
             k = cur.isoformat()
             before, after = d["days"].get(k, []), new.get(k, [])
-            if before != after and cur >= today and not first_run:
+            # un jour déjà relevé (même « repos ») qui change = un changement de planning
+            if k in d["days"] and before != after and cur >= today:
                 changes.append({"seen": now().isoformat(timespec="minutes"), "day": k,
                                 "before": before, "after": after,
                                 "before_sum": summary(before), "after_sum": summary(after)})
-            if after or k in d["days"]:
-                d["days"][k] = after
+            d["days"][k] = after
             cur += dt.timedelta(days=1)
         d["history"] = (changes + d["history"])[:500]
-        d["last_check"] = d["last_ok"] = now().isoformat(timespec="minutes")
-        d["last_error"] = ""
+        if reason != "à la demande":
+            d["last_check"] = d["last_ok"] = now().isoformat(timespec="minutes")
+            d["last_error"] = ""
         save(d)
     log(f"Relevé terminé : {len(events)} créneaux, {len(changes)} changement(s)")
     if changes:
@@ -397,14 +398,18 @@ def view():
     today = dt.date.today()
     monday = today - dt.timedelta(days=today.weekday())
     weeks = []
-    for w in range(-1, WEEKS + 1):
-        ws = monday + dt.timedelta(weeks=w)
+    mondays = {monday + dt.timedelta(weeks=w) for w in range(-1, WEEKS + 1)}
+    for k in d["days"]:
+        x = dt.date.fromisoformat(k)
+        mondays.add(x - dt.timedelta(days=x.weekday()))
+    for ws in sorted(mondays):
         days = []
         for i in range(7):
             k = (ws + dt.timedelta(days=i)).isoformat()
             slots = d["days"].get(k, [])
             days.append({"day": k, "label": day_label(k), "slots": slots, "sum": summary(slots),
-                         "minutes": worked_minutes(slots), "today": k == today.isoformat()})
+                         "minutes": worked_minutes(slots), "today": k == today.isoformat(),
+                         "known": k in d["days"]})
         weeks.append({"monday": ws.isoformat(), "days": days, "minutes": sum(x["minutes"] for x in days),
                       "known": any(x["day"] in d["days"] for x in days)})
     def one(day):
@@ -475,6 +480,16 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path.rstrip("/")
         if p == "/api/refresh":
             return self._send(200, run_check("manuel"))
+        if p == "/api/week":
+            # semaine demandée depuis le calendrier (ex. dans 2 mois) : relevée en direct sur le site
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}") if n < 10000 else {}
+                day = dt.date.fromisoformat(str(body.get("day")))
+            except (ValueError, TypeError):
+                return self._send(400, {"ok": False, "error": "Date invalide"})
+            mon = day - dt.timedelta(days=day.weekday())
+            return self._send(200, run_check("à la demande", mon, mon + dt.timedelta(days=7)))
         self._send(404, {"ok": False})
 
 

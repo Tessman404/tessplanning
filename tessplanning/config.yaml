@@ -1,5 +1,5 @@
 name: Tessplanning
-version: "0.3.0"
+version: "0.4.0"
 slug: tessplanning
 description: Mon planning de travail Flexiplanning, relevé chaque jour, avec l'historique des changements (privé)
 arch: [aarch64, amd64]
@@ -25,4 +25,4 @@ schema:
   owner_user_id: str
   notify_service: str?
   check_time: match(^\d{2}:\d{2}$)
-  weeks_ahead: int(1,8)
+  weeks_ahead: int(1,26)

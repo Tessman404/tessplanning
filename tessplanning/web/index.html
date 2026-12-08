@@ -75,6 +75,7 @@ h3{font-size:1rem;margin:18px 0 8px;color:#c4b5fd}
       <div class="grp"><button class="btn" onclick="move(-1)">‹</button><button class="btn" onclick="move(1)">›</button></div>
       <h2 id="title"></h2>
       <div class="grp"><button class="btn" id="mDay" onclick="setMode('day')">Jour</button><button class="btn" id="mWeek" onclick="setMode('week')">Semaine</button></div>
+      <label class="btn" title="Aller à une date" style="position:relative">📅<input type="date" id="pick" onchange="goDate(this.value)" style="position:absolute;inset:0;opacity:0;cursor:pointer"></label>
       <button class="btn" id="r" onclick="refresh()" title="Relever maintenant">⟳</button>
     </div>
     <div id="cal"></div>
@@ -138,8 +139,21 @@ function ink(bg){
 }
 function dayData(k){
   for (const w of V.weeks) for (const d of w.days) if (d.day === k) return d;
-  return {day:k, slots:[], minutes:0};
+  const x = new Date(k + 'T00:00');
+  return {day:k, slots:[], minutes:0, known:false, sum:'repos', label:`${JOURS[x.getDay()]} ${String(x.getDate()).padStart(2,'0')}/${String(x.getMonth()+1).padStart(2,'0')}`};
 }
+const asked = {}; let loading = false;
+async function fetchWeek(k){   // semaine jamais relevée (ex. dans 2 mois) : on la demande au site
+  if (asked[k] || loading) return; asked[k] = true; loading = true;
+  document.getElementById('sum').innerHTML = '<span>⏳ Relevé de cette période sur Flexiplanning…</span>';
+  try {
+    const r = await (await fetch('api/week', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({day:k})})).json();
+    if (!r.ok) asked[k] = 'Relevé impossible : ' + (r.error || 'erreur inconnue');
+    else { V = await (await fetch('api/view')).json(); }
+  } catch (e) {}
+  loading = false; render();
+}
+function goDate(v){ if (!v) return; cur = new Date(v + 'T00:00'); render(); }
 function slotsOf(d){
   return d.slots.map(s => { const [t, ...rest] = s.split(' '); const [a,b] = t.split('-'); return {a:mins(a), b:mins(b||a), ta:a, tb:b, label:rest.join(' ')}; });
 }
@@ -158,6 +172,7 @@ function render(){
     ? `${JOURS[a.getDay()].replace('.','')} ${a.getDate()}${a.getMonth()!==b.getMonth()?' '+MOIS[a.getMonth()]:''} – ${JOURS[b.getDay()].replace('.','')} ${b.getDate()} ${MOIS[b.getMonth()]} ${b.getFullYear()}`
     : `${['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'][a.getDay()]} ${a.getDate()} ${MOIS[a.getMonth()]} ${a.getFullYear()}`;
   const todayK = iso(new Date());
+  document.getElementById('pick').value = iso(cur);
   document.getElementById('today').disabled = days.some(d => iso(d) === todayK);
   document.getElementById('mDay').classList.toggle('on', mode === 'day');
   document.getElementById('mWeek').classList.toggle('on', mode === 'week');
@@ -182,7 +197,8 @@ function render(){
   }
   html += `</div>`;
   document.getElementById('cal').innerHTML = html;
-  const known = days.some(d => V.weeks.some(w => w.days.some(x => x.day === iso(d) && w.known)));
+  const known = days.some(d => dayData(iso(d)).known);
+  if (!days.every(d => dayData(iso(d)).known)) fetchWeek(iso(monday(days[0])));
   const wk = days.map(d => dayData(iso(d)));
   document.getElementById('detail').innerHTML = `<div class="days" style="--c:${days.length}">` + wk.map(dd => `
     <div class="day ${dd.day===todayK?'today':''} ${dd.slots.length?'':'off'}"><div class="d">${esc(dd.label || dd.day)}</div>
@@ -194,7 +210,7 @@ function render(){
     return `<span class="${w.monday===wm?'on':''}" onclick="cur=new Date('${w.monday}T00:00');render()">Semaine du ${String(m.getDate()).padStart(2,'0')}/${String(m.getMonth()+1).padStart(2,'0')} : <b>${hm(w.minutes)}</b></span>`; }).join('');
   document.getElementById('sum').innerHTML = known
     ? `<span>${mode==='week'?'Total de la semaine':'Total du jour'} : <b>${hm(total)}</b></span>`
-    : `<span>Pas encore relevé pour cette période</span>`;
+    : `<span>${loading ? '⏳ Relevé de cette période sur Flexiplanning…' : typeof asked[iso(monday(days[0]))] === 'string' ? esc(asked[iso(monday(days[0]))]) : 'Rien sur le planning pour cette période'}</span>`;
 }
 function move(n){ cur = addD(cur, mode === 'week' ? 7*n : n); render(); }
 function goToday(){ cur = new Date(); cur.setHours(0,0,0,0); render(); }
