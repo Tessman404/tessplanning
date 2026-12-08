@@ -572,7 +572,8 @@ def view():
         return {"day": k, "label": day_label(k), "known": sl is not None,
                 "sum": summary(sl or []), "minutes": worked_minutes(sl or [])}
     jour, demain = one(today), one(today + dt.timedelta(days=1))
-    return {"weeks": weeks, "today": jour, "tomorrow": demain, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"]), text=change_text(h)) for h in d["history"][:100]],
+    return {"weeks": weeks, "today": jour, "tomorrow": demain, "colors": d["colors"], "history": [dict(h, label=day_label(h["day"]), text=change_text(h))   # le plus récent en haut
+                        for h in sorted(d["history"], key=lambda h: (h.get("seen", ""), [-ord(c) for c in h["day"]]), reverse=True)[:100]],
             "last_check": d["last_check"], "last_ok": d["last_ok"], "last_error": d["last_error"],
             "check_time": CHECK_TIME, "configured": bool(EMAIL and PASSWORD),
             "adp": dict(d["adp"], configured=bool(ADP_USER and ADP_PASSWORD))}
