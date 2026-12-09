@@ -386,7 +386,7 @@ def _run_check(reason, start=None, end=None):
         t0 = dt.date.today()
         # tous les 3 jours, et chaque jour à partir du 25 (bulletin du mois payé vers le 26, contrôle le 28)
         if last[:10] < (t0 - dt.timedelta(days=2)).isoformat() or (t0.day >= 25 and last[:10] < t0.isoformat()):
-            run_paie(2)                                   # bulletins à jour (tous les 3 jours)
+            run_paie(2, False)                            # bulletins à jour (tous les 3 jours)
     return {"ok": True, "changes": len(changes), "slots": len(events)}
 
 
@@ -555,7 +555,7 @@ def poser_conge(start, end=None, kind=None, dry_run=False):
     return res
 
 
-def run_paie(months=7):
+def run_paie(months=7, with_planning=True):
     """Bulletins + pointages des derniers mois, et planning Flexiplanning des mêmes mois."""
     if not ADP_USER or not ADP_PASSWORD:
         return {"ok": False, "error": "ADP non configuré"}
@@ -586,6 +586,8 @@ def run_paie(months=7):
     finally:
         ADP_LOCK.release()
     # planning des mêmes mois (jours passés : aucun changement notifié)
+    if not with_planning:
+        return {"ok": True}
     # semaine par semaine, du lundi au lundi, comme le relevé habituel (le site ne renvoie pas bien les mois entiers)
     t = dt.date.today()
     start = (t.replace(day=1) - dt.timedelta(days=31 * months)).replace(day=1)
@@ -617,7 +619,7 @@ def stdin_loop():
             elif action == "adp":
                 run_adp()
             elif action == "paie":
-                run_paie(int(cmd.get("mois") or 7))
+                run_paie(int(cmd.get("mois") or 7), cmd.get("planning", True) is not False)
             else:
                 log("Commande inconnue :", line[:200])
         except Exception as e:
