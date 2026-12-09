@@ -383,7 +383,9 @@ def _run_check(reason, start=None, end=None):
         run_adp()
         with LOCK:
             last = load().get("paie", {}).get("last_ok", "")
-        if last[:10] < (dt.date.today() - dt.timedelta(days=2)).isoformat():
+        t0 = dt.date.today()
+        # tous les 3 jours, et chaque jour à partir du 25 (bulletin du mois payé vers le 26, contrôle le 28)
+        if last[:10] < (t0 - dt.timedelta(days=2)).isoformat() or (t0.day >= 25 and last[:10] < t0.isoformat()):
             run_paie(2)                                   # bulletins à jour (tous les 3 jours)
     return {"ok": True, "changes": len(changes), "slots": len(events)}
 
