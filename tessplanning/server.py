@@ -379,7 +379,7 @@ def _run_check(reason, start=None, end=None):
     log(f"Relevé terminé : {len(events)} créneaux, {len(changes)} changement(s)")
     if changes:
         notify(changes)
-    if reason != "à la demande":
+    if reason not in ("à la demande", "après paie"):
         run_adp()
         with LOCK:
             last = load().get("paie", {}).get("last_ok", "")
@@ -584,12 +584,15 @@ def run_paie(months=7):
     finally:
         ADP_LOCK.release()
     # planning des mêmes mois (jours passés : aucun changement notifié)
+    # semaine par semaine, du lundi au lundi, comme le relevé habituel (le site ne renvoie pas bien les mois entiers)
     t = dt.date.today()
     start = (t.replace(day=1) - dt.timedelta(days=31 * months)).replace(day=1)
-    while start < t:
-        nxt = (start + dt.timedelta(days=32)).replace(day=1)
-        run_check("à la demande", start, min(nxt, t))
-        start = nxt
+    mon = start - dt.timedelta(days=start.weekday())
+    stop = t - dt.timedelta(days=t.weekday())
+    while mon < stop:
+        run_check("à la demande", mon, mon + dt.timedelta(days=7))
+        mon += dt.timedelta(days=7)
+    run_check("après paie")          # relevé habituel (semaine dernière → semaines à venir)
     return {"ok": True}
 
 

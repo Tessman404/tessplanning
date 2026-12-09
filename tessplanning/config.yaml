@@ -1,5 +1,5 @@
 name: Tessplanning
-version: "0.10.0"
+version: "0.10.1"
 slug: tessplanning
 description: Mon planning de travail Flexiplanning, relevé chaque jour, avec l'historique des changements (privé)
 arch: [aarch64, amd64]
