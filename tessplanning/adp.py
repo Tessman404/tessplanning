@@ -373,11 +373,9 @@ def submit_leave(user, password, start, end, kind="Congés Payés journée", dry
 
 # ---------------------------------------------------------------- paie : bulletins + pointages des mois passés
 def _clean_line(t):
-    """Retire de la ligne d'un bulletin les numéros sensibles (sécurité sociale, IBAN), sans toucher aux montants."""
-    if re.search(r"S[EÉ]CURIT[EÉ] SOCIALE|IBAN", t, re.I):
-        return re.split(r":", t, 1)[0] + ": [masqué]" if ":" in t else "[masqué]"
-    t = re.sub(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}\b", "[masqué]", t)               # IBAN sans libellé
-    t = re.sub(r"(?<![\d,])[12](?:\s?\d){12}(?:\s?\d{2})?(?![\d,])", "[masqué]", t)        # n° de sécu (13/15 chiffres)
+    """Retire du bulletin le n° de sécurité sociale et l'IBAN, sans toucher aux montants."""
+    if re.search(r"N[O°º]\.? ?DE S[EÉ]CURIT[EÉ] SOCIALE|IBAN|\bBIC\b", t, re.I):
+        return t.split(":", 1)[0] + ": [masqué]" if ":" in t else "[masqué]"
     return t.strip()
 
 
