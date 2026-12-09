@@ -53,6 +53,7 @@ CHECK_TIME = (OPT.get("check_time") or "19:00").strip()
 WEEKS = int(OPT.get("weeks_ahead") or 4)
 ADP_USER = (OPT.get("adp_username") or "").strip()
 ADP_PASSWORD = OPT.get("adp_password") or ""
+TESSWORK_KEY = (OPT.get("cle_tesswork") or "").strip()   # lecture seule du planning par l'appli Travail (Tessmail Pro)
 
 
 def log(*a):
@@ -679,9 +680,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(403, "<h2 style='font-family:sans-serif'>🔒 Planning privé</h2>".encode(), "text/html; charset=utf-8")
 
     def do_GET(self):
-        if not self._allowed():
+        if not self._allowed() and urlparse(self.path).path.rstrip("/") != "/interne/view":
             return self._deny()
         p = urlparse(self.path).path.rstrip("/") or "/"
+        if p == "/interne/view":     # appli Travail : planning + ADP en lecture seule, avec la clé partagée
+            import secrets as _s
+            if len(TESSWORK_KEY) >= 20 and _s.compare_digest(self.headers.get("X-Tesswork-Key", ""), TESSWORK_KEY):
+                return self._send(200, view())
+            return self._send(403, {"ok": False})
         if p in ("/", "/index.html"):
             with open(os.path.join(BASE, "web", "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
