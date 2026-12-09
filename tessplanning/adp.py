@@ -373,10 +373,11 @@ def submit_leave(user, password, start, end, kind="Congés Payés journée", dry
 
 # ---------------------------------------------------------------- paie : bulletins + pointages des mois passés
 def _clean_line(t):
-    """Retire de la ligne d'un bulletin les numéros sensibles (sécurité sociale, IBAN, longs identifiants)."""
-    t = re.sub(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}\b", "[masqué]", t)          # IBAN
-    t = re.sub(r"\b[12]\s?\d{2}\s?\d{2}\s?\d{2}\s?\d{3}\s?\d{3}(?:\s?\d{2})?\b", "[masqué]", t)  # n° sécu
-    t = re.sub(r"\d[\d ]{9,}\d", lambda m: "[masqué]" if len(re.sub(r"\D", "", m.group())) >= 10 else m.group(), t)
+    """Retire de la ligne d'un bulletin les numéros sensibles (sécurité sociale, IBAN), sans toucher aux montants."""
+    if re.search(r"S[EÉ]CURIT[EÉ] SOCIALE|IBAN", t, re.I):
+        return re.split(r":", t, 1)[0] + ": [masqué]" if ":" in t else "[masqué]"
+    t = re.sub(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}\b", "[masqué]", t)               # IBAN sans libellé
+    t = re.sub(r"(?<![\d,])[12](?:\s?\d){12}(?:\s?\d{2})?(?![\d,])", "[masqué]", t)        # n° de sécu (13/15 chiffres)
     return t.strip()
 
 
@@ -437,7 +438,8 @@ def fetch_pay(user, password, months=7):
                         for sec in ps.get("otherPay", []) or []:
                             for x in sec.get("otherPayDetail", []) or []:
                                 lab = next((v for k, v in x.items() if isinstance(v, str) and "name" in k.lower()), None)
-                                val = next((_amt(v) for v in x.values() if isinstance(v, dict) and "amountValue" in v), None)
+                                val = next((_amt(v) for k, v in x.items() if isinstance(v, dict) and "amountValue" in v
+                                            and "ytd" not in k.lower() and "cumul" not in k.lower()), None)
                                 if lab:
                                     item["totaux"][lab] = val
                 img = (st.get("statementImageUri") or {}).get("href")
