@@ -77,7 +77,7 @@ def fetch(user, password, weeks_ahead=4):
     if not user or not password:
         raise RuntimeError("Identifiant ou mot de passe ADP manquant dans les réglages")
     from playwright.sync_api import sync_playwright
-    got = {"balances": None, "requests": None, "timecards": []}
+    got = {"balances": None, "requests": None, "timecards": [], "pay": []}
     wid_file = os.path.join(DATA, "adp_worker.txt")
     try:
         worker = {"id": open(wid_file).read().strip() or None}
@@ -86,6 +86,13 @@ def fetch(user, password, weeks_ahead=4):
 
     def on_response(r):
         u = r.url
+        # partie Paie (bulletins) : on garde les réponses JSON pour les lire ensuite
+        if u.startswith(BASE) and "/time/" not in u and re.search(r"pay|statement|bulletin|paie", u, re.I):
+            try:
+                if "json" in (r.headers.get("content-type") or ""):
+                    got["pay"].append({"url": u.split("?")[0], "query": u.split("?")[1][:300] if "?" in u else "", "json": r.json()})
+            except Exception:
+                pass
         if "/time/" not in u or not u.startswith(BASE):
             return
         m = re.search(r"/workers/([^/]+)/", u)
@@ -150,6 +157,13 @@ def fetch(user, password, weeks_ahead=4):
                 r = page.request.get(f"{BASE}/time/v3/workers/{worker['id']}/time-off-balances", headers={"Accept": "application/json"})
                 if r.ok:
                     got["balances"] = r.json()
+            # bulletins de salaire : ouvrir la page Paie et laisser ADP charger la liste
+            try:
+                page.goto(BASE + "/static/redbox/pay/statements", wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(9000)
+                got["pay_url"] = page.url
+            except Exception as e:
+                log("page Paie :", type(e).__name__, e)
         except Exception:
             try:
                 page.screenshot(path=SHOT)
@@ -245,6 +259,14 @@ def parse_timecards(raws):
                         pts.append(a + ("-" + z if z else ""))
                 days[k] = sorted(set(pts))
     return days
+
+
+def dump_pay(raw):
+    try:
+        with open(os.path.join(DATA, "adp_pay_raw.json"), "w", encoding="utf-8") as f:
+            json.dump({"page": raw.get("pay_url"), "reponses": raw.get("pay", [])}, f, ensure_ascii=False)
+    except Exception as e:
+        log("paie non enregistrée :", e)
 
 
 def dump(raw):

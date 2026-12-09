@@ -499,6 +499,7 @@ def run_adp():
                 save(d)
             return {"ok": False, "error": str(e)}
         adp.dump(raw)
+        adp.dump_pay(raw)
         bal, req, exp = adp.parse_balances(raw["balances"]), adp.parse_requests(raw["requests"]), adp.parse_timecards(raw["timecards"])
         msgs = []
         with LOCK:
@@ -680,9 +681,18 @@ class Handler(BaseHTTPRequestHandler):
         self._send(403, "<h2 style='font-family:sans-serif'>🔒 Planning privé</h2>".encode(), "text/html; charset=utf-8")
 
     def do_GET(self):
-        if not self._allowed() and urlparse(self.path).path.rstrip("/") != "/interne/view":
+        if not self._allowed() and not urlparse(self.path).path.startswith("/interne/"):
             return self._deny()
         p = urlparse(self.path).path.rstrip("/") or "/"
+        if p == "/interne/pay-raw":  # réponses brutes de la partie Paie, pour l'appli Travail
+            import secrets as _s
+            if len(TESSWORK_KEY) >= 20 and _s.compare_digest(self.headers.get("X-Tesswork-Key", ""), TESSWORK_KEY):
+                try:
+                    with open(os.path.join(DATA, "adp_pay_raw.json"), "rb") as f:
+                        return self._send(200, f.read())
+                except OSError:
+                    return self._send(404, {"ok": False, "error": "Paie pas encore relevée"})
+            return self._send(403, {"ok": False})
         if p == "/interne/view":     # appli Travail : planning + ADP en lecture seule, avec la clé partagée
             import secrets as _s
             if len(TESSWORK_KEY) >= 20 and _s.compare_digest(self.headers.get("X-Tesswork-Key", ""), TESSWORK_KEY):
