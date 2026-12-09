@@ -149,6 +149,7 @@ let dash = 'apercu-v2';
 try { dash = T.sessionStorage.getItem('tess_dash') || dash; } catch (e) {}
 const cuisine = dash === 'cuisine-24';
 const NAV = [
+  ...(cuisine ? [] : [['Accueil','mdi-home','accueil']]),
   ['Plan','mdi-floor-plan','plan'],['Chauffage','mdi-fire','poele'],
   ['Énergie','mdi-solar-power-variant','energie'],['Robot','mdi-robot-vacuum','robot'],['Caméras','mdi-cctv','cameras'],
   ['Volets','mdi-window-shutter','volets'],['Lumières','mdi-lightbulb-group','lumieres'],['Musique','mdi-music','musique'],
