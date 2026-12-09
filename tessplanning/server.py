@@ -754,6 +754,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"paie": d.get("paie", {}), "planning": d.get("days", {}),
                                         "conges": d.get("adp", {}).get("requests", [])})
             return self._send(403, {"ok": False})
+        if p == "/interne/team":     # appli Travail : planning de l'équipe d'un jour (?day=AAAA-MM-JJ)
+            import secrets as _s
+            from urllib.parse import parse_qs
+            if not (len(TESSWORK_KEY) >= 20 and _s.compare_digest(self.headers.get("X-Tesswork-Key", ""), TESSWORK_KEY)):
+                return self._send(403, {"ok": False})
+            try:
+                day = dt.date.fromisoformat((parse_qs(urlparse(self.path).query).get("day") or [""])[0])
+            except ValueError:
+                return self._send(400, {"ok": False, "error": "Date invalide"})
+            try:
+                return self._send(200, team_day(day))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)})
         if p == "/interne/view":     # appli Travail : planning + ADP en lecture seule, avec la clé partagée
             import secrets as _s
             if len(TESSWORK_KEY) >= 20 and _s.compare_digest(self.headers.get("X-Tesswork-Key", ""), TESSWORK_KEY):
