@@ -274,7 +274,7 @@ def _panel_text(page):
     }""")
 
 
-def submit_leave(user, password, start, end, kind="Congés Payés journée"):
+def submit_leave(user, password, start, end, kind="Congés Payés journée", dry_run=False):
     """Pose une demande d'absence dans MonADP (Temps › Ajouter un évènement), envoyée au valideur.
 
     start / end : dates ISO (AAAA-MM-JJ). Renvoie {"ok", "status", "message"}.
@@ -317,6 +317,9 @@ def submit_leave(user, password, start, end, kind="Congés Payés journée"):
             txt = _panel_text(page)
             if "Étape 3" not in txt:
                 raise RuntimeError("ADP refuse ces dates : " + re.sub(r"\s+", " ", txt)[:300])
+            if dry_run:                  # essai : s'arrête avant d'envoyer
+                log("essai OK, rien envoyé :", re.sub(r"\s+", " ", txt)[:200])
+                return {"ok": True, "status": "essai (non envoyé)", "message": ""}
             # étape 3 : vérifier et envoyer
             with page.expect_response(lambda r: "time-off-request.submit" in r.url and r.request.method == "POST",
                                       timeout=60000) as resp:

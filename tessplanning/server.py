@@ -520,7 +520,7 @@ def run_adp():
         ADP_LOCK.release()
 
 
-def poser_conge(start, end=None, kind=None):
+def poser_conge(start, end=None, kind=None, dry_run=False):
     """Pose une demande de congé dans ADP (demandée par Claude via hassio.addon_stdin, ou par la page)."""
     end = end or start
     kind = (kind or "Congés Payés journée").strip()
@@ -532,12 +532,14 @@ def poser_conge(start, end=None, kind=None):
     try:
         import adp
         try:
-            res = adp.submit_leave(ADP_USER, ADP_PASSWORD, start, end, kind)
+            res = adp.submit_leave(ADP_USER, ADP_PASSWORD, start, end, kind, dry_run)
         except Exception as e:
             log(f"CONGÉ ÉCHEC {kind} {start}→{end} : {e}")
             send_notification("❌ Congé non posé", f"{kind} {per} : {e}")
             return {"ok": False, "error": str(e)}
         log(f"CONGÉ OK {kind} {start}→{end} : {res['status']} {res.get('message', '')}")
+        if dry_run:
+            return res
         send_notification("🌴 Congé posé dans ADP", f"{kind} {per} : {res['status']}")
     finally:
         ADP_LOCK.release()
@@ -560,7 +562,7 @@ def stdin_loop():
                 start = dt.date.fromisoformat(str(cmd["start"])).isoformat()
                 end = dt.date.fromisoformat(str(cmd.get("end") or start)).isoformat()
                 log("Demande reçue : congé", start, "→", end, cmd.get("type") or "")
-                poser_conge(start, end, cmd.get("type"))
+                poser_conge(start, end, cmd.get("type"), bool(cmd.get("test")))
             elif action == "adp":
                 run_adp()
             else:
