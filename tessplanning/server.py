@@ -381,6 +381,10 @@ def _run_check(reason, start=None, end=None):
         notify(changes)
     if reason != "à la demande":
         run_adp()
+        with LOCK:
+            last = load().get("paie", {}).get("last_ok", "")
+        if last[:10] < (dt.date.today() - dt.timedelta(days=2)).isoformat():
+            run_paie(2)                                   # bulletins à jour (tous les 3 jours)
     return {"ok": True, "changes": len(changes), "slots": len(events)}
 
 
@@ -549,6 +553,46 @@ def poser_conge(start, end=None, kind=None, dry_run=False):
     return res
 
 
+def run_paie(months=7):
+    """Bulletins + pointages des derniers mois, et planning Flexiplanning des mêmes mois."""
+    if not ADP_USER or not ADP_PASSWORD:
+        return {"ok": False, "error": "ADP non configuré"}
+    if not ADP_LOCK.acquire(timeout=900):
+        return {"ok": False, "error": "ADP occupé"}
+    try:
+        import adp
+        try:
+            res = adp.fetch_pay(ADP_USER, ADP_PASSWORD, months)
+        except Exception as e:
+            log("Paie :", e)
+            with LOCK:
+                d = load()
+                d.setdefault("paie", {})["error"] = str(e)
+                save(d)
+            return {"ok": False, "error": str(e)}
+        with LOCK:
+            d = load()
+            old = d.get("paie", {})
+            hist = {b["date"]: b for b in old.get("bulletins", [])}
+            for b in res["bulletins"]:
+                hist[b["date"]] = b                      # garde aussi les anciens bulletins déjà relevés
+            pts = dict(old.get("pointages", {}))
+            pts.update(res["pointages"])
+            d["paie"] = {"bulletins": sorted(hist.values(), key=lambda b: b["date"] or "", reverse=True)[:24],
+                         "pointages": pts, "last_ok": now().isoformat(timespec="minutes"), "error": ""}
+            save(d)
+    finally:
+        ADP_LOCK.release()
+    # planning des mêmes mois (jours passés : aucun changement notifié)
+    t = dt.date.today()
+    start = (t.replace(day=1) - dt.timedelta(days=31 * months)).replace(day=1)
+    while start < t:
+        nxt = (start + dt.timedelta(days=32)).replace(day=1)
+        run_check("à la demande", start, min(nxt, t))
+        start = nxt
+    return {"ok": True}
+
+
 def stdin_loop():
     """Commandes reçues par le service hassio.addon_stdin, ex. {"action": "conge", "start": "2027-01-02"}."""
     for line in sys.stdin:
@@ -567,6 +611,8 @@ def stdin_loop():
                 poser_conge(start, end, cmd.get("type"), bool(cmd.get("test")))
             elif action == "adp":
                 run_adp()
+            elif action == "paie":
+                run_paie(int(cmd.get("mois") or 7))
             else:
                 log("Commande inconnue :", line[:200])
         except Exception as e:
@@ -692,6 +738,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(200, f.read())
                 except OSError:
                     return self._send(404, {"ok": False, "error": "Paie pas encore relevée"})
+            return self._send(403, {"ok": False})
+        if p == "/interne/paie":     # bulletins + pointages + planning des mois passés (appli Travail)
+            import secrets as _s
+            if len(TESSWORK_KEY) >= 20 and _s.compare_digest(self.headers.get("X-Tesswork-Key", ""), TESSWORK_KEY):
+                with LOCK:
+                    d = load()
+                return self._send(200, {"paie": d.get("paie", {}), "planning": d.get("days", {}),
+                                        "conges": d.get("adp", {}).get("requests", [])})
             return self._send(403, {"ok": False})
         if p == "/interne/view":     # appli Travail : planning + ADP en lecture seule, avec la clé partagée
             import secrets as _s

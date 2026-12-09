@@ -159,24 +159,6 @@ def fetch(user, password, weeks_ahead=4):
                 r = page.request.get(f"{BASE}/time/v3/workers/{worker['id']}/time-off-balances", headers={"Accept": "application/json"})
                 if r.ok:
                     got["balances"] = r.json()
-            # bulletins de salaire : ouvrir la page Paie et laisser ADP charger la liste
-            try:
-                page.goto(BASE + "/static/redbox/", wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_timeout(8000)
-                got["menu"] = page.evaluate("""() => { const out = []; const seen = new Set();
-                  const walk = (root) => { for (const el of root.querySelectorAll('*')) {
-                    const h = el.getAttribute && (el.getAttribute('href') || el.getAttribute('data-route') || el.getAttribute('routerlink'));
-                    const t = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 60);
-                    if (h && !seen.has(h)) { seen.add(h); out.push([h, t]); }
-                    if (el.shadowRoot) walk(el.shadowRoot); } };
-                  walk(document); return out.slice(0, 200); }""")
-                for route in ("/static/redbox/pay", "/static/redbox/pay/payslips", "/static/redbox/myself/pay", "/static/redbox/documents"):
-                    page.goto(BASE + route, wait_until="domcontentloaded", timeout=60000)
-                    page.wait_for_timeout(6000)
-                    got.setdefault("routes", []).append([route, page.url])
-                got["pay_url"] = page.url
-            except Exception as e:
-                log("page Paie :", type(e).__name__, e)
         except Exception:
             try:
                 page.screenshot(path=SHOT)
@@ -387,3 +369,109 @@ def submit_leave(user, password, start, end, kind="Congés Payés journée", dry
             raise
         finally:
             b.close()
+
+
+# ---------------------------------------------------------------- paie : bulletins + pointages des mois passés
+def _clean_line(t):
+    """Retire de la ligne d'un bulletin les numéros sensibles (sécurité sociale, IBAN, longs identifiants)."""
+    t = re.sub(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}\b", "[masqué]", t)          # IBAN
+    t = re.sub(r"\b[12]\s?\d{2}\s?\d{2}\s?\d{2}\s?\d{3}\s?\d{3}(?:\s?\d{2})?\b", "[masqué]", t)  # n° sécu
+    t = re.sub(r"\d[\d ]{9,}\d", lambda m: "[masqué]" if len(re.sub(r"\D", "", m.group())) >= 10 else m.group(), t)
+    return t.strip()
+
+
+def _pdf_lines(data):
+    import io
+    from pypdf import PdfReader
+    out = []
+    for pg in PdfReader(io.BytesIO(data)).pages:
+        for line in (pg.extract_text() or "").splitlines():
+            line = re.sub(r"\s+", " ", line).strip()
+            if line:
+                out.append(_clean_line(line))
+    return out
+
+
+def _amt(o):
+    try:
+        return round(float((o or {}).get("amountValue")), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_pay(user, password, months=7):
+    """Bulletins des derniers mois (montants + lignes du bulletin en texte, sans garder le PDF)
+    et pointages ADP jour par jour sur la même période."""
+    if not user or not password:
+        raise RuntimeError("Identifiant ou mot de passe ADP manquant dans les réglages")
+    from playwright.sync_api import sync_playwright
+    out = {"bulletins": [], "pointages": {}}
+    with sync_playwright() as p:
+        exe = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else None
+        b = p.chromium.launch(executable_path=exe, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        ctx = b.new_context(locale="fr-FR", timezone_id="Europe/Paris",
+                            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+        page = ctx.new_page()
+        try:
+            _login(page, user, password)
+            page.goto(BASE + "/static/redbox/pay", wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(5000)
+            r = page.request.get(BASE + f"/v1_0/O/A/payStatements?adjustments=yes&numberoflastpaydates={months + 2}",
+                                 headers={"Accept": "application/json"})
+            if not r.ok:
+                raise RuntimeError(f"Liste des bulletins inaccessible ({r.status})")
+            lst = (r.json() or {}).get("payStatements", []) or []
+            for st in lst[:months + 1]:
+                item = {"date": st.get("payDate"), "net": _amt(st.get("netPayAmount")), "brut": _amt(st.get("grossPayAmount")),
+                        "gains": [], "retenues": [], "totaux": {}, "lignes": []}
+                href = (st.get("payDetailUri") or {}).get("href")
+                if href:
+                    rd = page.request.get(BASE + href, headers={"Accept": "application/json"})
+                    if rd.ok:
+                        ps = (rd.json() or {}).get("payStatement", {}) or {}
+                        item["periode"] = ps.get("payPeriod")
+                        item["gains"] = [{"libelle": e.get("earningCodeName"), "montant": _amt(e.get("earningAmount")),
+                                          "cumul": _amt(e.get("earningYTDAmount"))} for e in ps.get("earnings", []) or []]
+                        item["retenues"] = [{"libelle": e.get("codeName"), "montant": _amt(e.get("deductionAmount"))}
+                                            for e in ps.get("deductions", []) or []]
+                        for sec in ps.get("otherPay", []) or []:
+                            for x in sec.get("otherPayDetail", []) or []:
+                                lab = next((v for k, v in x.items() if isinstance(v, str) and "name" in k.lower()), None)
+                                val = next((_amt(v) for v in x.values() if isinstance(v, dict) and "amountValue" in v), None)
+                                if lab:
+                                    item["totaux"][lab] = val
+                img = (st.get("statementImageUri") or {}).get("href")
+                if img:
+                    try:
+                        ri = page.request.get(img if img.startswith("http") else BASE + img)
+                        if ri.ok and ri.body()[:4] == b"%PDF":
+                            item["lignes"] = _pdf_lines(ri.body())
+                        else:
+                            log("bulletin PDF", item["date"], "→", ri.status)
+                    except Exception as e:
+                        log("bulletin PDF illisible :", e)
+                out["bulletins"].append(item)
+            # pointages réels sur la période des bulletins
+            wid = None
+            try:
+                wid = open(os.path.join(DATA, "adp_worker.txt")).read().strip()
+            except OSError:
+                pass
+            if wid:
+                today = dt.date.today()
+                start = (today.replace(day=1) - dt.timedelta(days=31 * months)).replace(day=1)
+                mon = start - dt.timedelta(days=start.weekday())
+                raws = []
+                while mon <= today:
+                    z = mon + dt.timedelta(days=6)
+                    flt = f"timeCards/timePeriod/startDate eq '{mon.isoformat()}' and timeCards/timePeriod/endDate eq '{z.isoformat()}'"
+                    rr = page.request.get(f"{BASE}/time/v2/workers/{wid}/time-cards?$expand=dayEntries&$filter={urllib.parse.quote(flt)}",
+                                          headers={"Accept": "application/json"})
+                    if rr.ok:
+                        raws.append(rr.json())
+                    mon += dt.timedelta(weeks=1)
+                out["pointages"] = parse_timecards(raws)
+        finally:
+            b.close()
+    log(f"Paie : {len(out['bulletins'])} bulletin(s), {len(out['pointages'])} jour(s) de pointage")
+    return out
