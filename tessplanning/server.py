@@ -520,6 +520,55 @@ def run_adp():
         ADP_LOCK.release()
 
 
+def poser_conge(start, end=None, kind=None):
+    """Pose une demande de congé dans ADP (demandée par Claude via hassio.addon_stdin, ou par la page)."""
+    end = end or start
+    kind = (kind or "Congés Payés journée").strip()
+    if not ADP_USER or not ADP_PASSWORD:
+        return {"ok": False, "error": "ADP non configuré"}
+    if not ADP_LOCK.acquire(timeout=600):
+        return {"ok": False, "error": "ADP occupé, réessaie dans quelques minutes"}
+    per = day_label(start) + ("" if end == start else " → " + day_label(end))
+    try:
+        import adp
+        try:
+            res = adp.submit_leave(ADP_USER, ADP_PASSWORD, start, end, kind)
+        except Exception as e:
+            log(f"CONGÉ ÉCHEC {kind} {start}→{end} : {e}")
+            send_notification("❌ Congé non posé", f"{kind} {per} : {e}")
+            return {"ok": False, "error": str(e)}
+        log(f"CONGÉ OK {kind} {start}→{end} : {res['status']} {res.get('message', '')}")
+        send_notification("🌴 Congé posé dans ADP", f"{kind} {per} : {res['status']}")
+    finally:
+        ADP_LOCK.release()
+    threading.Thread(target=run_adp, daemon=True).start()   # met à jour les congés posés dans l'appli
+    return res
+
+
+def stdin_loop():
+    """Commandes reçues par le service hassio.addon_stdin, ex. {"action": "conge", "start": "2027-01-02"}."""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            cmd = json.loads(line)
+            if isinstance(cmd, str):
+                cmd = json.loads(cmd)
+            action = cmd.get("action")
+            if action == "conge":
+                start = dt.date.fromisoformat(str(cmd["start"])).isoformat()
+                end = dt.date.fromisoformat(str(cmd.get("end") or start)).isoformat()
+                log("Demande reçue : congé", start, "→", end, cmd.get("type") or "")
+                poser_conge(start, end, cmd.get("type"))
+            elif action == "adp":
+                run_adp()
+            else:
+                log("Commande inconnue :", line[:200])
+        except Exception as e:
+            log("Commande illisible :", line[:200], e)
+
+
 def change_text(c):
     if c["before_sum"] != c["after_sum"]:
         return f"{c['before_sum']} → {c['after_sum']}"
@@ -658,6 +707,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, run_check("manuel"))
         if p == "/api/adp":
             return self._send(200, run_adp())
+        if p == "/api/conge":
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}") if n < 10000 else {}
+                start = dt.date.fromisoformat(str(body.get("start"))).isoformat()
+                end = dt.date.fromisoformat(str(body.get("end") or start)).isoformat()
+            except (ValueError, TypeError):
+                return self._send(400, {"ok": False, "error": "Date invalide"})
+            return self._send(200, poser_conge(start, end, body.get("type")))
         if p == "/api/team":
             n = int(self.headers.get("Content-Length") or 0)
             try:
@@ -685,6 +743,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     threading.Thread(target=loop, daemon=True).start()
+    threading.Thread(target=stdin_loop, daemon=True).start()
     log("Tessplanning démarré" + ("" if EMAIL and PASSWORD else " — renseigne l'e-mail et le mot de passe dans les réglages"))
     ThreadingHTTPServer(("0.0.0.0", 8098), Handler).serve_forever()
 

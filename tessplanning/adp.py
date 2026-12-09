@@ -250,3 +250,101 @@ def parse_timecards(raws):
 def dump(raw):
     with open(os.path.join(DATA, "adp_raw.json"), "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=1)
+
+
+# ---------------------------------------------------------------- poser un congé (même parcours que sur le site)
+def _shadow_click(page, tag, text, exact=True):
+    """Clique l'élément <tag> (composants ADP, dans des shadow DOM) dont le texte correspond."""
+    return page.evaluate("""([tag, text, exact]) => {
+        const all = (root, out=[]) => { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; };
+        const ok = e => { const t = (e.textContent || '').trim(); return exact ? t === text : t.includes(text); };
+        const el = all(document).filter(e => e.tagName === tag.toUpperCase() && ok(e) && e.getClientRects().length)[0];
+        if (!el) return false;
+        el.click();
+        return true;
+    }""", [tag, text, exact])
+
+
+def _panel_text(page):
+    return page.evaluate("""() => {
+        const all = (root, out=[]) => { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; };
+        const p = all(document).find(e => /^Étape \\d sur 4/.test((e.textContent || '').trim()) && e.childElementCount === 0);
+        let box = p; for (let i = 0; i < 8 && box && box.parentElement; i++) box = box.parentElement;
+        return box ? box.innerText : '';
+    }""")
+
+
+def submit_leave(user, password, start, end, kind="Congés Payés journée"):
+    """Pose une demande d'absence dans MonADP (Temps › Ajouter un évènement), envoyée au valideur.
+
+    start / end : dates ISO (AAAA-MM-JJ). Renvoie {"ok", "status", "message"}.
+    """
+    if not user or not password:
+        raise RuntimeError("Identifiant ou mot de passe ADP manquant dans les réglages")
+    a, z = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    if z < a:
+        raise RuntimeError("La date de fin est avant la date de début")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        exe = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else None
+        b = p.chromium.launch(executable_path=exe, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        ctx = b.new_context(locale="fr-FR", timezone_id="Europe/Paris", viewport={"width": 1400, "height": 900},
+                            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+        page = ctx.new_page()
+        try:
+            _login(page, user, password)
+            page.goto(BASE + "/static/redbox/time/balances?view=ptoRequest", wait_until="domcontentloaded", timeout=60000)
+            # étape 1 : type d'évènement
+            search = page.locator("input[placeholder='Rechercher']").first
+            search.wait_for(state="visible", timeout=30000)
+            search.fill(kind)
+            page.wait_for_timeout(1200)
+            if not _shadow_click(page, "sdf-select-item", kind):
+                raise RuntimeError(f"Type « {kind} » introuvable dans ADP")
+            page.wait_for_timeout(600)
+            _shadow_click(page, "sdf-button", "Suivant", exact=False)
+            # étape 2 : dates
+            dates = page.locator("input[placeholder='JJ/MM/AAAA']")
+            dates.first.wait_for(state="visible", timeout=30000)
+            for i, d in enumerate((a, z)):
+                dates.nth(i).click()
+                dates.nth(i).fill("")
+                page.keyboard.type(d.strftime("%d%m%Y"), delay=40)
+            page.keyboard.press("Tab")
+            page.wait_for_timeout(800)
+            _shadow_click(page, "sdf-button", "Suivant", exact=False)
+            page.wait_for_timeout(2500)
+            txt = _panel_text(page)
+            if "Étape 3" not in txt:
+                raise RuntimeError("ADP refuse ces dates : " + re.sub(r"\s+", " ", txt)[:300])
+            # étape 3 : vérifier et envoyer
+            with page.expect_response(lambda r: "time-off-request.submit" in r.url and r.request.method == "POST",
+                                      timeout=60000) as resp:
+                if not (_shadow_click(page, "sdf-button", "Envoyer", exact=False)
+                        or _shadow_click(page, "sdf-button", "Suivant", exact=False)):
+                    raise RuntimeError("Bouton Envoyer introuvable")
+            r = resp.value
+            try:
+                body = r.json()
+            except Exception:
+                body = {}
+            msgs = [m.get("userMessage", {}).get("messageTxt", "") for m in _walk(body)
+                    if isinstance(m, dict) and isinstance(m.get("userMessage"), dict)]
+            errors = [m.get("userMessage", {}).get("messageTxt", "") for m in _walk(body)
+                      if isinstance(m, dict) and isinstance(m.get("userMessage"), dict)
+                      and ((m.get("messageTypeCode") or {}).get("codeValue") or "").lower() == "error"]
+            page.wait_for_timeout(2500)
+            final = re.sub(r"\s+", " ", _panel_text(page))
+            if not r.ok or errors:
+                raise RuntimeError("ADP a refusé la demande : " + ("; ".join(errors) or f"HTTP {r.status}"))
+            status = "En attente" if "En attente" in final else ("Validé" if "Valid" in final else "envoyée")
+            log("congé posé", kind, start, end, "→", status)
+            return {"ok": True, "status": status, "message": "; ".join(m for m in msgs if m)}
+        except Exception:
+            try:
+                page.screenshot(path=SHOT)
+            except Exception:
+                pass
+            raise
+        finally:
+            b.close()
