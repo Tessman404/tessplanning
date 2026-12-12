@@ -322,7 +322,7 @@ function render(){
     <div class="s">${dd.slots.length ? esc(dd.sum)+' <span class="muted">('+hm(dd.minutes)+')</span>' : 'repos'}</div>
     <div class="sl">${slotsOf(dd).map(e => `<span class="dot" style="background:${colorOf(e.label)}"></span>${esc(e.ta)}-${esc(e.tb)} ${esc(e.label)}`).join('<br>')}</div></div>`).join('') + `</div>`;
   const wm = iso(monday(cur));
-  document.getElementById('weeks').innerHTML = V.weeks.filter(w => w.known).map(w => {
+  document.getElementById('weeks').innerHTML = V.weeks.filter(w => w.known && w.monday >= iso(monday(new Date()))).map(w => {   // pas les semaines passées
     const m = new Date(w.monday + 'T00:00');
     return `<span class="${w.monday===wm?'on':''}" onclick="cur=new Date('${w.monday}T00:00');render()">Semaine du ${String(m.getDate()).padStart(2,'0')}/${String(m.getMonth()+1).padStart(2,'0')} : <b>${hm(w.minutes)}</b></span>`; }).join('');
   document.getElementById('sum').innerHTML = known
